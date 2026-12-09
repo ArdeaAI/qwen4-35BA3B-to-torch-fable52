@@ -35,6 +35,7 @@ uv run train --slug my-run --step-count 500   # every training setting is a flag
 uv run train --stage posttrain                # post-train the latest pre-trained run on conversations
 uv run prompt "Once upon a time"              # prompt the latest run's latest snapshot
 uv run prompt "a" --image shape.png --run 20261209_015742-pretrain --temperature 0   # an image first, a named run, sampling flags
+uv run app                                    # all of it from a TUI: train, prompt, browse runs
 ```
 
 A run is prompted the way it was trained:
@@ -59,3 +60,15 @@ A run is named `YYYYMMDD_HHMMSS-slug` and writes two directories:
 |---|---|
 | `models/<run>/` | `config.json`, weight snapshots `step-*.pt` |
 | `results/<run>/` | `steps.jsonl` (one line per step), `training_config.json`, `training.png` |
+
+`uv run app` is driven by keys alone:
+
+| Key | Does |
+|---|---|
+| `↑` `↓` | move |
+| `enter` | open, start |
+| `space` | change the highlighted setting: step to its next choice, or type it until `enter` |
+| `backspace` | back, which stops a run or a reply in progress |
+| `q` | quit |
+
+`ctrl-c` interrupts it as it does any program, and the mouse stays the terminal's. A run stopped either way leaves its latest snapshot and its figure.

@@ -1,18 +1,34 @@
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
-from qwentorch.api.runs import find_run
+from qwentorch.api.runs import find_run, list_runs, run_steps
 from qwentorch.data.run_store import RunStore
-from qwentorch.types.run import RunIdentityType
+from qwentorch.types.run import RunIdentityType, TrainingStepType
 from qwentorch.types.training_config import TrainingConfigType, TrainingStageType
 
 
-def store_run(day: int, slug: str, stage: TrainingStageType = "pretrain") -> None:
+def store_run(day: int, slug: str, stage: TrainingStageType = "pretrain") -> RunStore:
     store = RunStore(RunIdentityType(started_at=datetime(2026, 12, day, 12), slug=slug))
     store.save_configs("{}", TrainingConfigType(stage=stage, slug=slug))
     (store.snapshots_directory / "step-0000001.pt").touch()
+    return store
+
+
+def test_runs_are_listed_earliest_first_each_with_the_steps_it_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    measured = TrainingStepType(
+        step=1, next_token_loss=5.0, load_balancing_loss=8.1, indexer_loss=0.3, learning_rate=1e-3, tokens_per_second=5e3, image_count=0, attention_is_dense=True
+    )
+    steps = [measured, replace(measured, step=2)]
+    second, first = store_run(9, "second"), store_run(8, "first")
+    for step in steps:
+        second.record(step)
+    first.record(steps[0])
+
+    assert [(run.name, run_steps(run)) for run in list_runs()] == [("20261208_120000-first", steps[:1]), ("20261209_120000-second", steps)]
 
 
 def test_find_run_defaults_to_the_latest_and_knows_runs_by_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,8 +1,18 @@
 """Use-case: list and inspect past runs."""
 
-from qwentorch.data.run_store import stored_runs
-from qwentorch.types.run import StoredRunType
+from qwentorch.data.run_store import load_steps, stored_runs
+from qwentorch.types.run import StoredRunType, TrainingStepType
 from qwentorch.types.training_config import TrainingStageType
+
+
+def list_runs() -> list[StoredRunType]:
+    """Every run that left a snapshot, earliest first."""
+    return stored_runs()
+
+
+def run_steps(run: StoredRunType) -> list[TrainingStepType]:
+    """The steps a run recorded, in order."""
+    return load_steps(run.results_directory)
 
 
 def find_run(name: str | None = None, stage: TrainingStageType | None = None) -> StoredRunType:

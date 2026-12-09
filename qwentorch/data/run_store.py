@@ -40,6 +40,11 @@ def load_training_config(results_directory: Path) -> TrainingConfigType:
     return TrainingConfigType(**saved | {"model_config_path": Path(saved["model_config_path"])})
 
 
+def load_steps(results_directory: Path) -> list[TrainingStepType]:
+    """Reads back the steps a run has recorded so far, in order."""
+    return [TrainingStepType(**json.loads(line)) for line in (results_directory / "steps.jsonl").read_text().splitlines()]
+
+
 def load_snapshot(model: nn.Module, path: Path) -> None:
     """Loads a snapshot into a model built from the same config. The weights arrive on the CPU, whichever device saved them."""
     model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
@@ -66,7 +71,7 @@ class RunStore:
             steps_file.write(json.dumps(asdict(step)) + "\n")
 
     def steps(self) -> list[TrainingStepType]:
-        return [TrainingStepType(**json.loads(line)) for line in self._steps_path.read_text().splitlines()]
+        return load_steps(self.results_directory)
 
     def save_snapshot(self, model: nn.Module, step: int) -> Path:
         """Saves the model's weights, under the same tensor names as the official checkpoint."""
