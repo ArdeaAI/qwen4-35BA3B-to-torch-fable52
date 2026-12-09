@@ -16,6 +16,7 @@ dependencies = [
     "torch",
     "rich",
     "pillow>=13.0.0",
+    "tiktoken>=0.14.0",
 ]
 
 

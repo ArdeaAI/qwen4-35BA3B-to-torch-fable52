@@ -6,6 +6,7 @@ from torch import Tensor
 from transformers import Qwen4MoeForConditionalGeneration, Qwen4MoeTextConfig
 from transformers.models.qwen4_moe import modeling_qwen4_moe
 
+from qwentorch.data.tokenizer import SampleEncoder, Tokenizer, load_tokenizer
 from qwentorch.model.conditional_generation import ConditionalGenerationModel
 from qwentorch.types.model_config import Qwen4ConfigType, Qwen4TextConfigType
 from tests.oracle import CONFIGS_DIRECTORY, load_oracle_config, load_oracle_text_config
@@ -57,6 +58,18 @@ def token_ids_with_images(config: Qwen4ConfigType, token_ids: Tensor) -> Tensor:
 @pytest.fixture(scope="session")
 def oracle_text_config() -> Qwen4MoeTextConfig:
     return load_oracle_text_config("tiny")
+
+
+@pytest.fixture(scope="session")
+def tokenizer() -> Tokenizer:
+    """The real tokenizer. Its two official files are downloaded into `datasets/tokenizer` on first use."""
+    return load_tokenizer(CONFIGS_DIRECTORY.parent / "datasets/tokenizer")
+
+
+@pytest.fixture(scope="session")
+def encoder(tokenizer: Tokenizer, config: Qwen4ConfigType) -> SampleEncoder:
+    """Keeps images between 1 and 16 image tokens."""
+    return SampleEncoder(tokenizer, config.vision_config, min_image_pixels=32 * 32, max_image_pixels=128 * 128)
 
 
 @pytest.fixture(scope="session")
