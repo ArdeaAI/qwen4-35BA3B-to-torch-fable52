@@ -14,6 +14,8 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from qwentorch.model.activations import ACTIVATIONS
+from qwentorch.model.causal_convolution import CausalConvolution
+from qwentorch.model.decoding_cache import GatedDeltaNetStateType
 from qwentorch.model.rms_norm import GatedRmsNorm
 from qwentorch.types.model_config import Qwen4TextConfigType
 
@@ -106,14 +108,14 @@ class GatedDeltaNet(nn.Module):
 
     def __init__(self, config: Qwen4TextConfigType) -> None:
         super().__init__()
-        value_heads = config.linear_num_value_heads
+        self.value_heads = value_heads = config.linear_num_value_heads
         self.key_head_dim, self.value_head_dim = config.linear_key_head_dim, config.linear_value_head_dim
         self.key_dim, self.value_dim = config.linear_num_key_heads * self.key_head_dim, value_heads * self.value_head_dim
         qkv_dim = 2 * self.key_dim + self.value_dim
 
         self.in_proj_qkv = nn.Linear(config.hidden_size, qkv_dim, bias=False)
-        # Depthwise and causal: a little local context for queries, keys and values before the recurrence.
-        self.conv1d = nn.Conv1d(qkv_dim, qkv_dim, kernel_size=config.linear_conv_kernel_dim, groups=qkv_dim, padding=config.linear_conv_kernel_dim - 1, bias=False)
+        # A little local context for queries, keys and values before the recurrence.
+        self.conv1d = CausalConvolution(qkv_dim, config.linear_conv_kernel_dim, dilation=1, std=config.initializer_range)
         self.activation = ACTIVATIONS[config.hidden_act]
 
         self.in_proj_b = nn.Linear(config.hidden_size, value_heads, bias=False)
@@ -126,22 +128,39 @@ class GatedDeltaNet(nn.Module):
         self.norm = GatedRmsNorm(self.value_head_dim, eps=config.rms_norm_eps, activation=config.output_gate_type)
         self.out_proj = nn.Linear(self.value_dim, config.hidden_size, bias=False)
 
-    def forward(self, states: Tensor) -> Tensor:
-        sequence_length = states.shape[1]
-        # Padding of kernel - 1 on both sides, then dropping the tail, leaves each output seeing only current and past inputs.
-        qkv = self.activation(self.conv1d(self.in_proj_qkv(states).transpose(1, 2))[..., :sequence_length]).transpose(1, 2)
-        query, key, value = qkv.split([self.key_dim, self.key_dim, self.value_dim], dim=-1)
+    def initial_state(self, batch_size: int) -> GatedDeltaNetStateType:
+        """The state before any token: an empty memory, and nothing for the convolution to look back on."""
+        memory = self.conv1d.weight.new_zeros(batch_size, self.value_heads, self.key_head_dim, self.value_head_dim, dtype=torch.float)
+        return GatedDeltaNetStateType(convolution_window=self.conv1d.initial_window(batch_size), memory=memory)
+
+    def forward(self, states: Tensor, state: GatedDeltaNetStateType | None = None) -> Tensor:
+        """Mixes each token with what the memory holds of the tokens before it.
+
+        Args:
+            states: (batch, sequence, hidden_size): the tokens that follow those `state` has seen.
+            state: Updated in place. Omitted, the tokens start a sequence.
+
+        Returns:
+            (batch, sequence, hidden_size).
+        """
+        if state is None:
+            state = self.initial_state(states.shape[0])
+        qkv, state.convolution_window = self.conv1d(self.in_proj_qkv(states).transpose(1, 2), state.convolution_window)
+        query, key, value = self.activation(qkv).transpose(1, 2).split([self.key_dim, self.key_dim, self.value_dim], dim=-1)
 
         write_strength = self.in_proj_b(states).sigmoid()
         # float(): exp(A_log) can overflow in half precision.
         log_decay = -self.A_log.float().exp() * F.softplus(self.in_proj_a(states).float() + self.dt_bias)
 
-        read, _ = chunked_gated_delta_rule(
+        # A single token is one step of the recurrence. A whole sequence goes a chunk at a time.
+        rule = recurrent_gated_delta_rule if states.shape[1] == 1 else chunked_gated_delta_rule
+        read, state.memory = rule(
             query.unflatten(-1, (-1, self.key_head_dim)),
             key.unflatten(-1, (-1, self.key_head_dim)),
             value.unflatten(-1, (-1, self.value_head_dim)),
             log_decay,
             write_strength,
+            state.memory,
         )
         output_gate = self.in_proj_z(states).unflatten(-1, (-1, self.value_head_dim))
         return self.out_proj(self.norm(read, output_gate).flatten(-2))

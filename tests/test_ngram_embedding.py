@@ -21,3 +21,15 @@ def test_matches_reference(text_config: Qwen4TextConfigType, oracle_text_config:
     streams = torch.randn(*token_ids.shape, text_config.hc_count * text_config.hidden_size)
 
     assert_close(ours(streams, token_ids), theirs(streams, token_ids, None))
+
+
+def test_fed_in_pieces_equals_fed_whole(text_config: Qwen4TextConfigType, token_ids: Tensor, cuts: list[int]) -> None:
+    embedding = PerLayerEmbedding(text_config, ple_layer_index=0)
+    # The convolution starts at zero, where its window could hold anything.
+    torch.nn.init.normal_(embedding.conv1d.weight)
+    streams = torch.randn(*token_ids.shape, text_config.hc_count * text_config.hidden_size)
+    state = embedding.initial_state(batch_size=2)
+
+    pieces = [embedding(streams_piece, token_ids_piece, state) for streams_piece, token_ids_piece in zip(streams.split(cuts, dim=1), token_ids.split(cuts, dim=1), strict=True)]
+
+    assert_close(torch.cat(pieces, dim=1), embedding(streams, token_ids))

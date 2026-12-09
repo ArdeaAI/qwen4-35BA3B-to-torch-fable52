@@ -35,6 +35,19 @@ def test_multimodal_logits_match_reference(
     assert_close(our_logits, their_logits)
 
 
+def test_cached_logits_equal_uncached(ported_model: ConditionalGenerationModel, token_ids_with_images: Tensor, images: list[Tensor], cuts: list[int]) -> None:
+    cache = ported_model.initial_cache(batch_size=2)
+
+    with torch.no_grad():
+        whole_logits, *_ = ported_model(token_ids_with_images, images)
+        # Every image sits in the first piece, as in a prompt.
+        pieces = [ported_model(piece, images if index == 0 else (), cache)[0] for index, piece in enumerate(token_ids_with_images.split(cuts, dim=1))]
+
+    assert_close(torch.cat(pieces, dim=1), whole_logits, rtol=1e-4, atol=1e-5)
+    # An image moves the position on by its longer side: the first sequence's 2 x 3 tokens count as 3.
+    assert cache.next_position.tolist() == [147, 150]
+
+
 def test_tensor_names_and_shapes_match_the_checkpoint() -> None:
     config = Qwen4ConfigType.from_json((CONFIGS_DIRECTORY / "qwen4-35b-a3b.json").read_text())
     # Shapes without storage: the real weights would not fit in memory.

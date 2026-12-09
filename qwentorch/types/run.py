@@ -33,6 +33,16 @@ class TrainingRunType:
 
 
 @dataclass(frozen=True, kw_only=True)
+class StoredRunType:
+    """A past run, as its files are found on disk."""
+
+    name: str
+    model_config_path: Path
+    snapshot_paths: tuple[Path, ...]  # earliest step first, never empty
+    results_directory: Path
+
+
+@dataclass(frozen=True, kw_only=True)
 class TrainingStepType:
     """One optimizer step's measurements."""
 

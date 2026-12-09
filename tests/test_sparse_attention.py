@@ -59,3 +59,18 @@ def test_ignores_future_tokens(text_config: Qwen4TextConfigType, changed_from: i
     changed = torch.cat((states[:, :changed_from], torch.randn_like(states[:, changed_from:])), dim=1)
 
     assert_close(attention(changed, cos, sin)[0][:, :changed_from], attention(states, cos, sin)[0][:, :changed_from])
+
+
+def test_fed_in_pieces_equals_fed_whole(text_config: Qwen4TextConfigType, cuts: list[int]) -> None:
+    attention = SparseAttention(text_config)
+    states, cos, sin = random_inputs(text_config, 150)
+    state = attention.initial_state(batch_size=2)
+
+    pieces = [attention(*piece, state) for piece in zip(states.split(cuts, dim=1), cos.split(cuts, dim=1), sin.split(cuts, dim=1), strict=True)]
+    whole_output, whole_trace = attention(states, cos, sin)
+
+    assert_close(torch.cat([output for output, _ in pieces], dim=1), whole_output)
+    # The last piece's queries see every block, like the whole's last queries.
+    _, last_trace = pieces[-1]
+    assert_close(last_trace.block_scores, whole_trace.block_scores[:, -cuts[-1] :])
+    assert_close(last_trace.block_attention, whole_trace.block_attention[:, -cuts[-1] :])

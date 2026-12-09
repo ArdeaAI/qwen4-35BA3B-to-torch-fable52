@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from qwentorch.model.decoding_cache import DecodingCacheType
 from qwentorch.model.text_model import TextModel
 from qwentorch.model.vision_encoder import VisionEncoder
 from qwentorch.types.indexer_trace import IndexerTraceType
@@ -49,12 +50,19 @@ class MultimodalModel(nn.Module):
         self.visual = VisionEncoder(config.vision_config)
         self.language_model = TextModel(config.text_config)
 
-    def forward(self, token_ids: Tensor, images: Sequence[Tensor] = ()) -> tuple[Tensor, Tensor, list[IndexerTraceType]]:
+    def initial_cache(self, batch_size: int) -> DecodingCacheType:
+        """What generation carries from step to step, before any token."""
+        return DecodingCacheType(
+            layers=self.language_model.initial_state(batch_size), next_position=torch.zeros(batch_size, dtype=torch.long, device=self.language_model.embed_tokens.weight.device)
+        )
+
+    def forward(self, token_ids: Tensor, images: Sequence[Tensor] = (), cache: DecodingCacheType | None = None) -> tuple[Tensor, Tensor, list[IndexerTraceType]]:
         """Encodes the images, then runs the decoder stack over text and images together.
 
         Args:
             token_ids: (batch, sequence). Each image is held open by one image token per token of its grid, see `VisionEncoder.forward`.
             images: (channels, height, width) each, in the order their tokens appear, batch row by batch row.
+            cache: Given, `token_ids` are only the tokens that follow those it has seen, and it is updated in place.
 
         Returns:
             See `TextModel.forward`.
@@ -71,5 +79,10 @@ class MultimodalModel(nn.Module):
         embeddings = self.language_model.embed_tokens(token_ids)
         if image_tokens:
             embeddings = embeddings.masked_scatter(is_image_token[..., None], torch.cat([grid.flatten(0, 1) for grid in image_tokens]))
-        position_ids = mixed_sequence_positions(is_image_token, [(grid.shape[0], grid.shape[1]) for grid in image_tokens])
-        return self.language_model(embeddings, position_ids, token_ids)
+        token_grids = [(grid.shape[0], grid.shape[1]) for grid in image_tokens]
+        if cache is None:
+            return self.language_model(embeddings, mixed_sequence_positions(is_image_token, token_grids), token_ids)
+        # Placed as if one more text token followed: its position is where the next call resumes.
+        position_ids = mixed_sequence_positions(F.pad(is_image_token, (0, 1)), token_grids) + cache.next_position[:, None]
+        cache.next_position = position_ids[0, :, -1]
+        return self.language_model(embeddings, position_ids[..., :-1], token_ids, cache.layers)

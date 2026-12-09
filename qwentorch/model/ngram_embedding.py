@@ -8,6 +8,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from qwentorch.model.causal_convolution import CausalConvolution
+from qwentorch.model.decoding_cache import PerLayerEmbeddingStateType
 from qwentorch.model.rms_norm import RmsNorm
 from qwentorch.types.model_config import Qwen4TextConfigType
 
@@ -62,21 +64,24 @@ class NGramEmbedding(nn.Module):
         self.register_buffer("ngram_heads_offsets", torch.tensor(slice_starts[:-1]))
         self.ngram_embedding = nn.Embedding(table_rows, config.ple_embed_dim // head_count)
 
-    def forward(self, token_ids: Tensor) -> Tensor:
+    def forward(self, token_ids: Tensor, previous_token_ids: Tensor) -> Tensor:
         """Looks up every head of every n-gram.
 
         Args:
             token_ids: (batch, sequence).
+            previous_token_ids: (batch, ngram_size - 1): the tokens just before them, EOS where there are none.
 
         Returns:
             (batch, sequence, ple_embed_dim): the heads' embeddings, concatenated.
         """
+        context = torch.cat((previous_token_ids, token_ids), dim=1)
+        lead = previous_token_ids.shape[1]
         mixed = token_ids * self.layer_multipliers[0]
         crossed_eos = torch.zeros_like(token_ids, dtype=torch.bool)
         rows = []
         for back in range(1, self.ngram_size):
-            # The token `back` places earlier, or EOS once the walk back has left the sequence or crossed an EOS.
-            previous = F.pad(token_ids, (back, 0), value=self.eos_token_id)[:, :-back].masked_fill(crossed_eos, self.eos_token_id)
+            # The token `back` places earlier, or EOS once the walk back has crossed an EOS.
+            previous = context[:, lead - back : context.shape[1] - back].masked_fill(crossed_eos, self.eos_token_id)
             crossed_eos = previous == self.eos_token_id
             mixed = mixed ^ (previous * self.layer_multipliers[back])
             heads = slice((back - 1) * self.heads_per_ngram, back * self.heads_per_ngram)
@@ -102,27 +107,36 @@ class PerLayerEmbedding(nn.Module):
         self.norm_key = RmsNorm(streams_size, config.rms_norm_eps, group_size=config.hidden_size)
         self.norm_query = RmsNorm(streams_size, config.rms_norm_eps, group_size=config.hidden_size)
         self.norm_conv = RmsNorm(streams_size, config.rms_norm_eps, group_size=config.hidden_size)
-        # Depthwise, with taps one n-gram apart.
-        reach = (config.ple_conv_kernel_size - 1) * config.ngram_size
-        self.conv1d = nn.Conv1d(streams_size, streams_size, config.ple_conv_kernel_size, groups=streams_size, dilation=config.ngram_size, padding=reach, bias=False)
+        # Taps one n-gram apart. The weights start at zero: n-gram features start out unspread.
+        self.conv1d = CausalConvolution(streams_size, config.ple_conv_kernel_size, dilation=config.ngram_size, std=0.0)
 
-    def forward(self, streams: Tensor, token_ids: Tensor) -> Tensor:
+    def initial_state(self, batch_size: int) -> PerLayerEmbeddingStateType:
+        """The state before any token: EOS where an n-gram would reach back past the start, and nothing for the convolution to look back on."""
+        previous_token_ids = torch.full((batch_size, self.ple_embedding.ngram_size - 1), self.ple_embedding.eos_token_id, device=self.conv1d.weight.device)
+        return PerLayerEmbeddingStateType(previous_token_ids=previous_token_ids, convolution_window=self.conv1d.initial_window(batch_size))
+
+    def forward(self, streams: Tensor, token_ids: Tensor, state: PerLayerEmbeddingStateType | None = None) -> Tensor:
         """Computes what to add to the streams.
 
         Args:
-            streams: (batch, sequence, hc_count * hidden_size).
+            streams: (batch, sequence, hc_count * hidden_size): the tokens that follow those `state` has seen.
             token_ids: (batch, sequence).
+            state: Updated in place. Omitted, the tokens start a sequence.
 
         Returns:
             The addition, shaped like `streams`.
         """
-        embeddings = self.ple_embedding(token_ids)
+        if state is None:
+            state = self.initial_state(streams.shape[0])
+        embeddings = self.ple_embedding(token_ids, state.previous_token_ids)
         key = self.norm_key(self.key_proj(embeddings)).unflatten(-1, (self.stream_count, -1))
         query = self.norm_query(streams).unflatten(-1, (self.stream_count, -1))
         agreement = (key * query).sum(-1, keepdim=True) / math.sqrt(self.hidden_size)
         # A signed square root tempers strong agreement before the sigmoid.
         gate = torch.sigmoid(agreement.abs().clamp_min(1e-6).sqrt() * agreement.sign())
         taken = (gate * self.value_proj(embeddings).unsqueeze(-2)).flatten(-2)
-        # Padded on both ends: keeping the first `sequence` outputs is what makes the convolution causal.
-        spread = F.silu(self.conv1d(self.norm_conv(taken).transpose(1, 2))[..., : streams.shape[1]]).transpose(1, 2)
-        return taken + spread
+        spread, state.convolution_window = self.conv1d(self.norm_conv(taken).transpose(1, 2), state.convolution_window)
+
+        seen = torch.cat((state.previous_token_ids, token_ids), dim=1)
+        state.previous_token_ids = seen[:, seen.shape[1] - state.previous_token_ids.shape[1] :]
+        return taken + F.silu(spread).transpose(1, 2)

@@ -2,6 +2,7 @@
 
 from torch import Tensor, nn
 
+from qwentorch.model.decoding_cache import LayerStateType
 from qwentorch.model.gated_delta_net import GatedDeltaNet
 from qwentorch.model.gated_residual import GatedResidual, inject
 from qwentorch.model.mixture_of_experts import MixtureOfExperts
@@ -27,23 +28,36 @@ class DecoderLayer(nn.Module):
         self.mlp_hyper_connection = GatedResidual(config)
         self.mlp = MixtureOfExperts(config)
 
-    def forward(self, streams: Tensor, cos: Tensor, sin: Tensor, token_ids: Tensor) -> tuple[Tensor, Tensor, IndexerTraceType | None]:
+    def initial_state(self, batch_size: int) -> LayerStateType:
+        """The state before any token, for the modules of this layer that keep one."""
+        return LayerStateType(
+            ngram_embedding=self.ple.initial_state(batch_size) if self.ple is not None else None,
+            delta_net=self.linear_attn.initial_state(batch_size) if self.layer_type == "linear_attention" else None,
+            attention=self.self_attn.initial_state(batch_size) if self.layer_type != "linear_attention" else None,
+        )
+
+    def forward(self, streams: Tensor, cos: Tensor, sin: Tensor, token_ids: Tensor, state: LayerStateType | None = None) -> tuple[Tensor, Tensor, IndexerTraceType | None]:
         """Runs the layer.
 
         Args:
-            streams: (batch, sequence, hc_count * hidden_size).
+            streams: (batch, sequence, hc_count * hidden_size): the tokens that follow those `state` has seen.
             cos: (batch, sequence, rotary_dim) from `RotaryEmbedding`.
             sin: Same shape as `cos`.
             token_ids: (batch, sequence), for the n-gram embedding.
+            state: Updated in place. Omitted, the tokens start a sequence.
 
         Returns:
             The updated streams, the router logits (batch * sequence, num_experts), and a sparse-attention layer's indexer trace.
         """
+        state = state or LayerStateType()
         if self.ple is not None:
-            streams = streams + self.ple(streams, token_ids)
+            streams = streams + self.ple(streams, token_ids, state.ngram_embedding)
 
         block_input, injection_gates = self.attn_hyper_connection(streams)
-        mixed, indexer_trace = (self.linear_attn(block_input), None) if self.layer_type == "linear_attention" else self.self_attn(block_input, cos, sin)
+        if self.layer_type == "linear_attention":
+            mixed, indexer_trace = self.linear_attn(block_input, state.delta_net), None
+        else:
+            mixed, indexer_trace = self.self_attn(block_input, cos, sin, state.attention)
         streams = inject(streams, mixed, injection_gates)
 
         block_input, injection_gates = self.mlp_hyper_connection(streams)

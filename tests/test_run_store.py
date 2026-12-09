@@ -3,8 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from qwentorch.data.run_store import RunStore
-from qwentorch.types.run import RunIdentityType, TrainingStepType
+from qwentorch.data.run_store import RunStore, load_training_config, stored_runs
+from qwentorch.types.run import RunIdentityType, StoredRunType, TrainingStepType
+from qwentorch.types.training_config import TrainingConfigType
 
 RUN = RunIdentityType(started_at=datetime(2026, 12, 9, 14, 5, 7), slug="first-run")
 
@@ -31,3 +32,36 @@ def test_store_names_its_directories_after_the_run_and_reads_back_its_steps(tmp_
     assert store.steps() == steps
     with pytest.raises(FileExistsError):
         RunStore(RUN, tmp_path / "models", tmp_path / "results")
+
+
+def test_stored_runs_are_those_with_snapshots_earliest_first(tmp_path: Path) -> None:
+    models, results = tmp_path / "models", tmp_path / "results"
+    files_of_run = {
+        "20261209_120000-second": ["config.json", "step-0000010.pt", "step-0000002.pt"],
+        "20261208_120000-first": ["config.json", "step-0000001.pt"],
+        "20261210_120000-never-saved": ["config.json"],
+    }
+    for run_name, file_names in files_of_run.items():
+        (models / run_name).mkdir(parents=True)
+        for file_name in file_names:
+            (models / run_name / file_name).touch()
+
+    first, second = stored_runs(models, results)
+
+    assert first.name == "20261208_120000-first"
+    assert second == StoredRunType(
+        name="20261209_120000-second",
+        model_config_path=models / "20261209_120000-second/config.json",
+        snapshot_paths=(models / "20261209_120000-second/step-0000002.pt", models / "20261209_120000-second/step-0000010.pt"),
+        results_directory=results / "20261209_120000-second",
+    )
+    assert stored_runs(tmp_path / "missing", results) == []
+
+
+def test_training_config_reads_back_as_saved(tmp_path: Path) -> None:
+    config = TrainingConfigType(slug="other", model_config_path=Path("configs/other.json"), learning_rate=1e-4)
+    store = RunStore(RUN, tmp_path / "models", tmp_path / "results")
+
+    store.save_configs("{}", config)
+
+    assert load_training_config(store.results_directory) == config

@@ -4,6 +4,7 @@ import torch
 from torch import Tensor, nn
 
 from qwentorch.model.decoder_layer import DecoderLayer
+from qwentorch.model.decoding_cache import LayerStateType
 from qwentorch.model.gated_residual import StreamMixer
 from qwentorch.model.rotary_embedding import RotaryEmbedding
 from qwentorch.types.indexer_trace import IndexerTraceType
@@ -21,13 +22,21 @@ class TextModel(nn.Module):
         self.rotary_emb = RotaryEmbedding(config)
         self.hyper_connection_mixer = StreamMixer(config)
 
-    def forward(self, embeddings: Tensor, position_ids: Tensor, token_ids: Tensor) -> tuple[Tensor, Tensor, list[IndexerTraceType]]:
+    def initial_state(self, batch_size: int) -> list[LayerStateType]:
+        """Every layer's state before any token."""
+        # The check is for the type checker: a `ModuleList` forgets what it holds.
+        return [layer.initial_state(batch_size) for layer in self.layers if isinstance(layer, DecoderLayer)]
+
+    def forward(
+        self, embeddings: Tensor, position_ids: Tensor, token_ids: Tensor, layer_states: list[LayerStateType] | None = None
+    ) -> tuple[Tensor, Tensor, list[IndexerTraceType]]:
         """Runs the decoder stack.
 
         Args:
-            embeddings: (batch, sequence, hidden_size), from `embed_tokens` or the vision tower.
+            embeddings: (batch, sequence, hidden_size), from `embed_tokens` or the vision tower: the tokens that follow those `layer_states` have seen.
             position_ids: (3, batch, sequence) positions along time, height, width.
             token_ids: (batch, sequence), hashed by the n-gram embeddings.
+            layer_states: Updated in place. Omitted, the tokens start a sequence.
 
         Returns:
             Hidden states (batch, sequence, hidden_size), every layer's router logits (layers, batch * sequence, num_experts),
@@ -37,8 +46,8 @@ class TextModel(nn.Module):
         # Every residual stream starts as a copy of the embedding.
         streams = embeddings.repeat(1, 1, self.stream_count)
         router_logits, indexer_traces = [], []
-        for layer in self.layers:
-            streams, layer_router_logits, indexer_trace = layer(streams, cos, sin, token_ids)
+        for layer_index, layer in enumerate(self.layers):
+            streams, layer_router_logits, indexer_trace = layer(streams, cos, sin, token_ids, layer_states[layer_index] if layer_states else None)
             router_logits.append(layer_router_logits)
             if indexer_trace is not None:
                 indexer_traces.append(indexer_trace)

@@ -32,6 +32,8 @@ Imports only point down: `app > api > {training, inference, data} > model > type
 ```
 uv run train                                  # pre-train configs/tiny.json on TinyStories and captioned shapes
 uv run train --slug my-run --step-count 500   # every training setting is a flag, see --help
+uv run prompt "Once upon a time"              # continue a text with the latest run's latest snapshot
+uv run prompt "a" --image shape.png --run 20261209_015742-pretrain --temperature 0   # an image first, a named run, sampling flags
 ```
 
 A run is named `YYYYMMDD_HHMMSS-slug` and writes two directories:

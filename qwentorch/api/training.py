@@ -7,6 +7,7 @@ from itertools import count
 import torch
 from torch.utils.data import DataLoader
 
+from qwentorch.api.device import best_device
 from qwentorch.data.datasets import ImageCaptionDataset, TextWindowDataset, collate, endless_batches, prepare_shapes, prepare_tiny_stories
 from qwentorch.data.plots import render_training_figure
 from qwentorch.data.run_store import RunStore
@@ -17,12 +18,6 @@ from qwentorch.types.batch import BatchType
 from qwentorch.types.model_config import Qwen4ConfigType
 from qwentorch.types.run import RunIdentityType, TrainingRunType, TrainingStepType
 from qwentorch.types.training_config import TrainingConfigType
-
-
-def _best_device() -> torch.device:
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 def _interleaved(text_batches: Iterator[BatchType], caption_batches: Iterator[BatchType], caption_batch_every: int) -> Iterator[BatchType]:
@@ -64,7 +59,7 @@ def start_training(config: TrainingConfigType) -> tuple[TrainingRunType, Generat
     identity = RunIdentityType(started_at=datetime.now(), slug=config.slug)
     torch.manual_seed(config.seed)
     shuffling = torch.Generator().manual_seed(config.seed)
-    device = _best_device()
+    device = best_device()
     model_config_json = config.model_config_path.read_text()
     model_config = Qwen4ConfigType.from_json(model_config_json)
 

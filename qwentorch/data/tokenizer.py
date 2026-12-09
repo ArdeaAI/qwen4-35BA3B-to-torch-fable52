@@ -6,7 +6,7 @@ Only that layout produces control tokens. Message text is read as plain characte
 
 import base64
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import get_args
 
@@ -51,6 +51,19 @@ class Tokenizer:
 
     def decode(self, token_ids: Sequence[int]) -> str:
         return self._encoding.decode(token_ids)
+
+    def decode_stream(self, token_ids: Iterable[int]) -> Iterator[str]:
+        """Decodes tokens as they arrive. A character's bytes can span tokens, so text is held back until its last character is whole."""
+        held_back: list[int] = []
+        for token_id in token_ids:
+            held_back.append(token_id)
+            text = self.decode(held_back)
+            # No character is longer than four bytes: text still broken after four tokens is not waiting for anything.
+            if not text.endswith("\ufffd") or len(held_back) >= 4:
+                yield text
+                held_back.clear()
+        if held_back:
+            yield self.decode(held_back)
 
 
 def load_tokenizer(directory: Path = DATASETS_DIRECTORY / "tokenizer") -> Tokenizer:
@@ -134,6 +147,14 @@ class SampleEncoder:
             parts: Text, and images as file paths, in reading order.
         """
         return self._encode(iter([*((part, False, True) for part in parts), ("<|endoftext|>", True, True)]))
+
+    def encode_prompt(self, parts: Sequence[str | Path]) -> SampleType:
+        """Lays out raw text and images as a document left open, for the model to continue. Nothing is a target.
+
+        Args:
+            parts: Text, and images as file paths, in reading order.
+        """
+        return self._encode((part, False, False) for part in parts)
 
     def encode_chat(self, messages: Sequence[ChatMessageType], reasoning_effort: ReasoningEffortType = "high", add_generation_prompt: bool = False) -> SampleType:
         """Lays out a conversation in the official Qwen4 chat format.

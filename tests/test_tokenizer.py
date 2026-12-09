@@ -93,3 +93,28 @@ def test_invalid_message_is_rejected(fields: dict[str, Any]) -> None:
 def test_unknown_reasoning_effort_is_rejected(encoder: SampleEncoder) -> None:
     with pytest.raises(ValueError, match="medium"):
         encoder.encode_chat([user("Hi")], reasoning_effort="medium")  # ty: ignore[invalid-argument-type]
+
+
+def test_streamed_decoding_holds_back_a_character_until_it_is_whole(tokenizer: Tokenizer) -> None:
+    text = "An eye: 🧿, a sign: 𓀀."
+    token_ids = tokenizer.encode(text)
+    # Both symbols are spelled with several tokens, none of which decodes on its own.
+    assert sum("\ufffd" in tokenizer.decode([token_id]) for token_id in token_ids) == 7
+
+    pieces = list(tokenizer.decode_stream(iter(token_ids)))
+
+    assert "".join(pieces) == text
+    assert len(pieces) == len(token_ids) - 5
+    assert not any("\ufffd" in piece for piece in pieces)
+
+
+def test_streamed_decoding_does_not_wait_forever_on_broken_bytes(tokenizer: Tokenizer) -> None:
+    # Token 128 is a lone byte that never completes a character.
+    assert list(tokenizer.decode_stream([128] * 5)) == ["\ufffd" * 4, "\ufffd"]
+
+
+def test_a_prompt_is_a_document_left_open(encoder: SampleEncoder) -> None:
+    document, prompt = encoder.encode_document(["Once upon a time"]), encoder.encode_prompt(["Once upon a time"])
+
+    assert prompt.token_ids.tolist() == document.token_ids[:-1].tolist()
+    assert not prompt.is_target.any()

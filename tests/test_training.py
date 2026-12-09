@@ -1,7 +1,5 @@
 import json
 import re
-import shutil
-from collections.abc import Iterator
 from itertools import repeat
 from pathlib import Path
 
@@ -9,15 +7,12 @@ import pytest
 import torch
 
 from qwentorch.api.training import start_training
-from qwentorch.data import datasets
-from qwentorch.data.tokenizer import Tokenizer
 from qwentorch.model.conditional_generation import ConditionalGenerationModel
 from qwentorch.model.sparse_attention import Indexer
 from qwentorch.training.loop import train
 from qwentorch.types.batch import BatchType
 from qwentorch.types.model_config import Qwen4ConfigType
 from qwentorch.types.training_config import TrainingConfigType
-from tests.oracle import CONFIGS_DIRECTORY
 
 
 def one_batch(micro_config: Qwen4ConfigType) -> BatchType:
@@ -56,27 +51,6 @@ def test_a_non_finite_loss_stops_training(micro_config: Qwen4ConfigType) -> None
 
     with pytest.raises(FloatingPointError, match="step 2"):
         list(train(model, micro_config.text_config, repeat(batch), [batch], config, torch.device("cpu")))
-
-
-@pytest.fixture
-def run_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tokenizer: Tokenizer, micro_config_json: str) -> Iterator[TrainingConfigType]:
-    """A four-step run of the micro model in an empty working directory: the tokenizer is linked in and the stories' download is faked."""
-
-    def fake_download(url: str, destination: Path, byte_limit: int) -> Path:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text("".join(f"Story {number}: once there was a tiny model that read and read.\n<|endoftext|>\n" for number in range(60)) + "Once up")
-        return destination
-
-    (tmp_path / "datasets").mkdir()
-    (tmp_path / "datasets/tokenizer").symlink_to(CONFIGS_DIRECTORY.parent / "datasets/tokenizer")
-    (tmp_path / "micro.json").write_text(micro_config_json)
-    monkeypatch.setattr(datasets, "download", fake_download)
-    monkeypatch.chdir(tmp_path)
-    counts = {"step_count": 4, "batch_size": 2, "sequence_length": 32, "caption_batch_every": 2, "caption_batch_size": 4, "warmup_step_count": 1, "dense_attention_step_count": 2}
-    counts |= {"validate_every": 2, "validation_batch_count": 1, "snapshot_every": 2, "tiny_stories_megabytes": 1, "shapes_image_count": 8}
-    yield TrainingConfigType(slug="test-run", model_config_path=tmp_path / "micro.json", **counts)
-    # Snapshots are large: they do not outlive the test.
-    shutil.rmtree(tmp_path / "models", ignore_errors=True)
 
 
 def test_a_run_leaves_named_directories_with_snapshots_measurements_and_a_figure(run_config: TrainingConfigType, micro_config: Qwen4ConfigType) -> None:

@@ -7,11 +7,29 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from qwentorch.types.run import RunIdentityType, TrainingStepType
+from qwentorch.types.run import RunIdentityType, StoredRunType, TrainingStepType
 from qwentorch.types.training_config import TrainingConfigType
 
 MODELS_DIRECTORY = Path("models")
 RESULTS_DIRECTORY = Path("results")
+
+
+def stored_runs(models_directory: Path = MODELS_DIRECTORY, results_directory: Path = RESULTS_DIRECTORY) -> list[StoredRunType]:
+    """Every run that left a snapshot, earliest first: a run's name starts with the time it started."""
+    runs = []
+    for directory in sorted(models_directory.glob("*/")):
+        snapshot_paths = tuple(sorted(directory.glob("step-*.pt")))
+        if snapshot_paths:
+            runs.append(
+                StoredRunType(name=directory.name, model_config_path=directory / "config.json", snapshot_paths=snapshot_paths, results_directory=results_directory / directory.name)
+            )
+    return runs
+
+
+def load_training_config(results_directory: Path) -> TrainingConfigType:
+    """Reads back the settings a run was trained with."""
+    saved = json.loads((results_directory / "training_config.json").read_text())
+    return TrainingConfigType(**saved | {"model_config_path": Path(saved["model_config_path"])})
 
 
 class RunStore:

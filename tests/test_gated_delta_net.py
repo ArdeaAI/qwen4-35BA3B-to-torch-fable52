@@ -55,3 +55,14 @@ def test_chunked_rule_equals_recurrent_rule() -> None:
     # Two different orders of float32 arithmetic over 150 steps: equal up to rounding.
     assert_close(chunked_output, recurrent_output, rtol=1e-4, atol=1e-5)
     assert_close(chunked_state, recurrent_state, rtol=1e-4, atol=1e-5)
+
+
+def test_fed_in_pieces_equals_fed_whole(text_config: Qwen4TextConfigType, cuts: list[int]) -> None:
+    net = GatedDeltaNet(text_config)
+    states = torch.randn(2, SEQUENCE_LENGTH, text_config.hidden_size)
+    state = net.initial_state(batch_size=2)
+
+    pieces = [net(piece, state) for piece in states.split(cuts, dim=1)]
+
+    # A single token takes the recurrent rule, anything longer the chunked one: equal up to rounding.
+    assert_close(torch.cat(pieces, dim=1), net(states), rtol=1e-4, atol=1e-5)
