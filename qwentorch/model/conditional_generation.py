@@ -1,5 +1,6 @@
 """Top-level model: multimodal body, language-model head, multi-token prediction head."""
 
+from collections.abc import Sequence
 from functools import partial
 
 import torch
@@ -12,9 +13,9 @@ from qwentorch.types.model_config import Qwen4ConfigType
 
 def _initialize_weights(module: nn.Module, std: float) -> None:
     """The reference's scheme for stock layers. Our own modules initialize their parameters where they create them."""
-    if isinstance(module, (nn.Linear, nn.Conv1d, nn.Embedding)):
+    if isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv3d, nn.Embedding)):
         nn.init.normal_(module.weight, std=std)
-    if isinstance(module, (nn.Linear, nn.Conv1d)) and module.bias is not None:
+    if isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv3d)) and module.bias is not None:
         nn.init.zeros_(module.bias)
     if isinstance(module, nn.Embedding) and module.padding_idx is not None:
         with torch.no_grad():
@@ -32,15 +33,18 @@ class ConditionalGenerationModel(nn.Module):
         self.model = MultimodalModel(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
         self.apply(partial(_initialize_weights, std=config.text_config.initializer_range))
+        # The vision tower has its own spread, so it is drawn again.
+        self.model.visual.apply(partial(_initialize_weights, std=config.vision_config.initializer_range))
 
-    def forward(self, token_ids: Tensor) -> tuple[Tensor, Tensor]:
+    def forward(self, token_ids: Tensor, images: Sequence[Tensor] = ()) -> tuple[Tensor, Tensor]:
         """Scores the next token at every position.
 
         Args:
             token_ids: (batch, sequence).
+            images: The images that the sequence's image tokens stand for, see `MultimodalModel.forward`.
 
         Returns:
             Logits (batch, sequence, vocab_size), and every layer's router logits (layers, batch * sequence, num_experts).
         """
-        hidden_states, router_logits = self.model(token_ids)
+        hidden_states, router_logits = self.model(token_ids, images)
         return self.lm_head(hidden_states), router_logits

@@ -2,10 +2,15 @@
 
 import json
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
-from torch import nn
-from transformers import Qwen4MoeConfig, Qwen4MoeTextConfig
+import torch
+from torch import Tensor, nn
+from transformers import Qwen4MoeConfig, Qwen4MoeTextConfig, Qwen4MoeVisionConfig
+from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import Qwen2VLImageProcessorPil
+
+from qwentorch.types.model_config import Qwen4VisionConfigType
 
 CONFIGS_DIRECTORY = Path(__file__).parent.parent / "configs"
 _SHARD_OF_TABLE = re.compile(r"\.shard_\d+\.weight$")
@@ -21,6 +26,12 @@ def load_oracle_text_config(config_name: str) -> Qwen4MoeTextConfig:
     return text_config
 
 
+def load_oracle_vision_config(config_name: str) -> Qwen4MoeVisionConfig:
+    vision_config = load_oracle_config(config_name).vision_config
+    assert isinstance(vision_config, Qwen4MoeVisionConfig)
+    return vision_config
+
+
 def load_checkpoint_tensor_shapes() -> dict[str, list[int]]:
     """Tensor names and shapes of the official checkpoint.
 
@@ -34,6 +45,13 @@ def load_checkpoint_tensor_shapes() -> dict[str, list[int]]:
         else:
             shapes[name] = shape
     return shapes
+
+
+def pack_images_for_reference(images: Sequence[Tensor], vision_config: Qwen4VisionConfigType) -> tuple[Tensor, Tensor]:
+    """Converts our (channels, height, width) images to the reference's input: all patches flattened into one list, and each image's (frames, rows, columns) of patches."""
+    processor = Qwen2VLImageProcessorPil()
+    packed = [processor.patchify(image.numpy(), vision_config.patch_size, vision_config.spatial_merge_size, vision_config.temporal_patch_size) for image in images]
+    return torch.cat([torch.from_numpy(patches) for patches, _, _ in packed]), torch.tensor([[1, rows, columns] for _, rows, columns in packed])
 
 
 def share_random_weights(theirs: nn.Module, ours: nn.Module) -> None:

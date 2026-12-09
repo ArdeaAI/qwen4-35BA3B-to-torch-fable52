@@ -4,6 +4,7 @@ Field names are the official keys, so a config file and these types read side by
 """
 
 import json
+import math
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any, Literal, Self
 
@@ -181,6 +182,10 @@ class Qwen4VisionConfigType:
     num_position_embeddings: int
     out_hidden_size: int
     initializer_range: float
+
+    def __post_init__(self) -> None:
+        _require(self.hidden_size % (4 * self.num_heads) == 0, "each attention head must split into rotation pairs for rows and for columns")
+        _require(math.isqrt(self.num_position_embeddings) ** 2 == self.num_position_embeddings, "learned positions must form a square grid")
 
 
 @dataclass(frozen=True, kw_only=True)

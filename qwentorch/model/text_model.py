@@ -10,7 +10,7 @@ from qwentorch.types.model_config import Qwen4TextConfigType
 
 
 class TextModel(nn.Module):
-    """Token ids in, one hidden state per token out."""
+    """One embedding per token in, one hidden state per token out. The caller embeds, since image tokens take their embedding from the vision tower."""
 
     def __init__(self, config: Qwen4TextConfigType) -> None:
         super().__init__()
@@ -20,20 +20,20 @@ class TextModel(nn.Module):
         self.rotary_emb = RotaryEmbedding(config)
         self.hyper_connection_mixer = StreamMixer(config)
 
-    def forward(self, token_ids: Tensor) -> tuple[Tensor, Tensor]:
+    def forward(self, embeddings: Tensor, position_ids: Tensor, token_ids: Tensor) -> tuple[Tensor, Tensor]:
         """Runs the decoder stack.
 
         Args:
-            token_ids: (batch, sequence).
+            embeddings: (batch, sequence, hidden_size), from `embed_tokens` or the vision tower.
+            position_ids: (3, batch, sequence) positions along time, height, width.
+            token_ids: (batch, sequence), hashed by the n-gram embeddings.
 
         Returns:
             Hidden states (batch, sequence, hidden_size), and every layer's router logits (layers, batch * sequence, num_experts).
         """
-        batch, sequence = token_ids.shape
-        # Text sits at the same position on the time, height and width axes.
-        cos, sin = self.rotary_emb(torch.arange(sequence, device=token_ids.device).expand(3, batch, -1))
-        # Every residual stream starts as a copy of the token embedding.
-        streams = self.embed_tokens(token_ids).repeat(1, 1, self.stream_count)
+        cos, sin = self.rotary_emb(position_ids)
+        # Every residual stream starts as a copy of the embedding.
+        streams = embeddings.repeat(1, 1, self.stream_count)
         router_logits = []
         for layer in self.layers:
             streams, layer_router_logits = layer(streams, cos, sin, token_ids)

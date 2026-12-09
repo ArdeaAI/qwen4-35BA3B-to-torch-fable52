@@ -15,6 +15,7 @@ dependencies = [
     "ty",
     "torch",
     "rich",
+    "pillow>=13.0.0",
 ]
 
 

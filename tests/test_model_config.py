@@ -48,6 +48,12 @@ def test_invalid_architecture_is_rejected(broken_fields: dict[str, Any]) -> None
         replace(text_config, **broken_fields)
 
 
+@pytest.mark.parametrize("broken_fields", [{"num_heads": 3}, {"num_heads": 64}, {"num_position_embeddings": 250}])
+def test_invalid_vision_architecture_is_rejected(broken_fields: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        replace(load_config("tiny").vision_config, **broken_fields)
+
+
 def test_official_config_agrees_with_checkpoint_tensors() -> None:
     text_config = load_config("qwen4-35b-a3b").text_config
     tensor_shapes: dict[str, list[int]] = json.loads((PROJECT_ROOT / "tests/fixtures/qwen4-35b-a3b-tensor-shapes.json").read_text())

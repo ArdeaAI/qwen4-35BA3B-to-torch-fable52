@@ -3,11 +3,12 @@ from functools import partial
 import pytest
 import torch
 from torch import Tensor
-from transformers import Qwen4MoeTextConfig
+from transformers import Qwen4MoeForConditionalGeneration, Qwen4MoeTextConfig
 from transformers.models.qwen4_moe import modeling_qwen4_moe
 
+from qwentorch.model.conditional_generation import ConditionalGenerationModel
 from qwentorch.types.model_config import Qwen4ConfigType, Qwen4TextConfigType
-from tests.oracle import CONFIGS_DIRECTORY, load_oracle_text_config
+from tests.oracle import CONFIGS_DIRECTORY, load_oracle_config, load_oracle_text_config
 
 
 @pytest.fixture(autouse=True)
@@ -39,6 +40,34 @@ def token_ids(text_config: Qwen4TextConfigType) -> Tensor:
     return token_ids
 
 
+@pytest.fixture
+def images() -> list[Tensor]:
+    """Three images of different shapes: 2 x 3, 1 x 2 and 3 x 1 image tokens."""
+    return [torch.randn(3, height, width) for height, width in ((64, 96), (32, 64), (96, 32))]
+
+
+@pytest.fixture
+def token_ids_with_images(config: Qwen4ConfigType, token_ids: Tensor) -> Tensor:
+    """`token_ids` with room for `images`: two inside the first sequence, the third opening the second."""
+    token_ids = token_ids.clone()
+    token_ids[0, 10:16] = token_ids[0, 60:62] = token_ids[1, 0:3] = config.image_token_id
+    return token_ids
+
+
 @pytest.fixture(scope="session")
 def oracle_text_config() -> Qwen4MoeTextConfig:
     return load_oracle_text_config("tiny")
+
+
+@pytest.fixture(scope="session")
+def reference_model() -> Qwen4MoeForConditionalGeneration:
+    torch.manual_seed(0)
+    return Qwen4MoeForConditionalGeneration(load_oracle_config("tiny")).eval()
+
+
+@pytest.fixture(scope="session")
+def ported_model(config: Qwen4ConfigType, reference_model: Qwen4MoeForConditionalGeneration) -> ConditionalGenerationModel:
+    """Our model carrying the reference model's weights. The load is strict, so it also proves the names and shapes match."""
+    model = ConditionalGenerationModel(config).eval()
+    model.load_state_dict(reference_model.state_dict())
+    return model
