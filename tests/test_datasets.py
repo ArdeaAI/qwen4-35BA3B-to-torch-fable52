@@ -9,7 +9,18 @@ from PIL import Image
 from torch.utils.data import ConcatDataset, DataLoader
 
 from qwentorch.data import datasets
-from qwentorch.data.datasets import ImageCaptionDataset, TextWindowDataset, collate, prepare_shapes, prepare_tiny_stories, token_stream
+from qwentorch.data.datasets import (
+    ConversationDataset,
+    ImageCaptionDataset,
+    TextWindowDataset,
+    collate,
+    endless_batches,
+    prepare_shape_conversations,
+    prepare_shapes,
+    prepare_story_conversations,
+    prepare_tiny_stories,
+    token_stream,
+)
 from qwentorch.data.tokenizer import SampleEncoder, Tokenizer
 from qwentorch.model.conditional_generation import ConditionalGenerationModel
 from qwentorch.types.batch import IGNORED_LABEL, SampleType
@@ -83,3 +94,78 @@ def test_a_mixed_batch_runs_through_the_model(
     assert len(batch.images) == 3
     assert (batch.token_ids == config.image_token_id).sum() == 3 * 4
     assert logits.shape == (*batch.labels.shape, config.text_config.vocab_size)
+
+
+def test_endless_batches_reshuffle_each_pass_and_refuse_a_dataset_too_small() -> None:
+    windows = TextWindowDataset(torch.arange(12, dtype=torch.int32), window_length=1)
+
+    batches = endless_batches(windows, batch_size=6, padding_token_id=0, generator=torch.Generator().manual_seed(0))
+    first_pass, second_pass = (next(batches).token_ids.flatten().tolist() for _ in range(2))
+
+    # Twelve windows fill two batches a pass, and the third batch opens a new one.
+    assert sorted(first_pass + second_pass) == list(range(12))
+    assert sorted(next(batches).token_ids.flatten().tolist()) != sorted(first_pass)
+    with pytest.raises(ValueError, match="holds 12 samples, a batch needs 13"):
+        endless_batches(windows, batch_size=13, padding_token_id=0, generator=torch.Generator())
+
+
+def test_each_story_becomes_its_first_sentence_to_continue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    stories = ['Lily found a shiny stone. "Look!" she said to Tom. He smiled.', '"Can I come?" asked the little robot. Mom said yes.']
+    stories += ['Tom said, "Look at that." Lily looked.', "One sentence only."]
+
+    def fake_download(url: str, destination: Path, byte_limit: int) -> Path:
+        destination.write_text("".join(f"{story}\n<|endoftext|>\n" for story in stories) + "Once up")
+        return destination
+
+    monkeypatch.setattr(datasets, "download", fake_download)
+
+    conversations_path = prepare_story_conversations(megabytes=1, directory=tmp_path)
+    written_at = conversations_path.stat().st_mtime_ns
+    conversations = [json.loads(line)["messages"] for line in conversations_path.read_text().splitlines()]
+
+    assert prepare_story_conversations(megabytes=1, directory=tmp_path).stat().st_mtime_ns == written_at
+    assert conversations == [
+        [
+            {"role": "user", "content": [{"text": "Continue this story: Lily found a shiny stone."}]},
+            {"role": "assistant", "content": [{"text": '"Look!" she said to Tom. He smiled.'}]},
+        ],
+        [{"role": "user", "content": [{"text": 'Continue this story: "Can I come?" asked the little robot.'}]}, {"role": "assistant", "content": [{"text": "Mom said yes."}]}],
+        [{"role": "user", "content": [{"text": 'Continue this story: Tom said, "Look at that."'}]}, {"role": "assistant", "content": [{"text": "Lily looked."}]}],
+    ]
+
+
+def test_each_shape_becomes_five_questions_whose_answers_its_caption_holds(tmp_path: Path) -> None:
+    conversations_path = prepare_shape_conversations(image_count=3, image_side=64, directory=tmp_path)
+    written_at = conversations_path.stat().st_mtime_ns
+    captions = [json.loads(line) for line in (conversations_path.parent / "captions.jsonl").read_text().splitlines()]
+    conversations = [json.loads(line)["messages"] for line in conversations_path.read_text().splitlines()]
+
+    assert prepare_shape_conversations(image_count=3, image_side=64, directory=tmp_path).stat().st_mtime_ns == written_at
+    assert len(conversations) == 3 * 5
+    for index, (request, reply) in enumerate(conversations):
+        caption = captions[index // 5]
+        image, question = request["content"]
+        attributes = re.fullmatch(r"a (\w+) (\w+) (\w+) on a (\w+) background", caption["text"])
+        assert attributes is not None
+        answers = [caption["text"], *attributes.groups()]
+        assert image == {"image": caption["image"]}
+        assert question["text"] == ["What is in the image?", "How big is the shape?", "What color is the shape?", "What shape is it?", "What color is the background?"][index % 5]
+        assert reply["content"] == [{"text": answers[index % 5]}]
+
+
+def test_a_conversation_targets_only_the_reply_and_is_cut_at_the_limit(tmp_path: Path, tokenizer: Tokenizer, encoder: SampleEncoder) -> None:
+    conversations_path = prepare_shape_conversations(image_count=1, image_side=64, directory=tmp_path)
+    caption = json.loads((conversations_path.parent / "captions.jsonl").read_text())["text"]
+
+    whole = ConversationDataset(conversations_path, encoder, token_limit=100)[0]
+    cut = ConversationDataset(conversations_path, encoder, token_limit=len(whole.token_ids) - 3)[0]
+
+    # A 64-pixel image is two rows of two image tokens.
+    assert tokenizer.decode(whole.token_ids.tolist()) == (
+        "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n"
+        f"<|im_start|>user\n<|vision_start|>{'<|image_pad|>' * 4}<|vision_end|>What is in the image?<|im_end|>\n"
+        f"<|im_start|>assistant\n<think></think>{caption}<|im_end|>\n"
+    )
+    assert tokenizer.decode(whole.token_ids[whole.is_target].tolist()) == f"{caption}<|im_end|>"
+    assert [tuple(image.shape) for image in whole.images] == [(3, 64, 64)]
+    assert (cut.token_ids.tolist(), cut.is_target.tolist()) == (whole.token_ids[:-3].tolist(), whole.is_target[:-3].tolist())

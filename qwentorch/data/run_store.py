@@ -15,13 +15,21 @@ RESULTS_DIRECTORY = Path("results")
 
 
 def stored_runs(models_directory: Path = MODELS_DIRECTORY, results_directory: Path = RESULTS_DIRECTORY) -> list[StoredRunType]:
-    """Every run that left a snapshot, earliest first: a run's name starts with the time it started."""
+    """Every run that left a snapshot and its settings, earliest first: a run's name starts with the time it started."""
     runs = []
     for directory in sorted(models_directory.glob("*/")):
         snapshot_paths = tuple(sorted(directory.glob("step-*.pt")))
-        if snapshot_paths:
+        run_results = results_directory / directory.name
+        # Weights alone are no use: the settings say how the model was fed.
+        if snapshot_paths and (run_results / "training_config.json").exists():
             runs.append(
-                StoredRunType(name=directory.name, model_config_path=directory / "config.json", snapshot_paths=snapshot_paths, results_directory=results_directory / directory.name)
+                StoredRunType(
+                    name=directory.name,
+                    model_config_path=directory / "config.json",
+                    snapshot_paths=snapshot_paths,
+                    results_directory=run_results,
+                    training_config=load_training_config(run_results),
+                )
             )
     return runs
 
@@ -30,6 +38,11 @@ def load_training_config(results_directory: Path) -> TrainingConfigType:
     """Reads back the settings a run was trained with."""
     saved = json.loads((results_directory / "training_config.json").read_text())
     return TrainingConfigType(**saved | {"model_config_path": Path(saved["model_config_path"])})
+
+
+def load_snapshot(model: nn.Module, path: Path) -> None:
+    """Loads a snapshot into a model built from the same config. The weights arrive on the CPU, whichever device saved them."""
+    model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
 
 
 class RunStore:

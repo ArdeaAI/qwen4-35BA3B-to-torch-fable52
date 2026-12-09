@@ -34,7 +34,7 @@ def test_tokenizer_fits_the_model(tokenizer: Tokenizer, config: Qwen4ConfigType)
 
     assert tokenizer.decode(tokenizer.encode(text)) == text
     assert (tokenizer.vocab_size, tokenizer.end_of_text_id) == (config.text_config.vocab_size, config.text_config.eos_token_id)
-    assert tokenizer.encode("<|image_pad|>", allow_control_tokens=True) == [config.image_token_id]
+    assert tokenizer.encode("<|image_pad|><|im_end|>", allow_control_tokens=True) == [config.image_token_id, tokenizer.end_of_turn_id]
 
 
 def test_message_text_cannot_forge_control_tokens(tokenizer: Tokenizer, encoder: SampleEncoder) -> None:

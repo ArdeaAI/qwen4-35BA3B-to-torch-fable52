@@ -3,6 +3,7 @@ import shutil
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
@@ -121,7 +122,7 @@ def run_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tokenizer: Token
 
     def fake_download(url: str, destination: Path, byte_limit: int) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text("".join(f"Story {number}: once there was a tiny model that read and read.\n<|endoftext|>\n" for number in range(60)) + "Once up")
+        destination.write_text("".join(f"Story {number}: once there was a tiny model. It read and read.\n<|endoftext|>\n" for number in range(60)) + "Once up")
         return destination
 
     (tmp_path / "datasets").mkdir()
@@ -129,7 +130,15 @@ def run_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tokenizer: Token
     (tmp_path / "micro.json").write_text(micro_config_json)
     monkeypatch.setattr(datasets, "download", fake_download)
     monkeypatch.chdir(tmp_path)
-    counts = {"step_count": 4, "batch_size": 2, "sequence_length": 32, "caption_batch_every": 2, "caption_batch_size": 4, "warmup_step_count": 1, "dense_attention_step_count": 2}
+    counts: dict[str, Any] = {
+        "step_count": 4,
+        "batch_size": 2,
+        "sequence_length": 32,
+        "caption_batch_every": 2,
+        "caption_batch_size": 4,
+        "warmup_step_count": 1,
+        "dense_attention_step_count": 2,
+    }
     counts |= {"validate_every": 2, "validation_batch_count": 1, "snapshot_every": 2, "tiny_stories_megabytes": 1, "shapes_image_count": 8}
     yield TrainingConfigType(slug="test-run", model_config_path=tmp_path / "micro.json", **counts)
     # Snapshots are large: they do not outlive the test.

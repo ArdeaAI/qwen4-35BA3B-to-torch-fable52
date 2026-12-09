@@ -33,7 +33,7 @@ def _style(panel: Axes, title: str) -> None:
 def render_training_figure(steps: Sequence[TrainingStepType], path: Path) -> Path:
     """Draws a run's losses, learning rate and speed over its steps.
 
-    Text batches and captioned-image batches are drawn apart: their losses and speeds sit at different levels.
+    Text batches and image batches are drawn apart: their losses and speeds sit at different levels.
     A thin line is the single steps, the bold line over it their average over nearby steps.
 
     Args:
@@ -45,7 +45,7 @@ def render_training_figure(steps: Sequence[TrainingStepType], path: Path) -> Pat
     """
     figure = Figure(figsize=(14, 8), layout="constrained", facecolor="white")
     panels = figure.subplot_mosaic([["loss"] * 4, ["indexer", "balancing", "rate", "speed"]], height_ratios=(3, 2))
-    batch_kinds = (("text", _TEXT_BATCHES, [step for step in steps if not step.image_count]), ("captioned images", _CAPTION_BATCHES, [step for step in steps if step.image_count]))
+    batch_kinds = (("text", _TEXT_BATCHES, [step for step in steps if not step.image_count]), ("images", _CAPTION_BATCHES, [step for step in steps if step.image_count]))
 
     def draw(panel: Axes, measure: Callable[[TrainingStepType], float]) -> None:
         for kind, color, kind_steps in batch_kinds:

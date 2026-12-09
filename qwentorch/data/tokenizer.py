@@ -40,6 +40,7 @@ class Tokenizer:
         self._encoding = tiktoken.Encoding("qwen4", pat_str=settings["pretokenize_regex"], mergeable_ranks=merge_ranks, special_tokens=control_tokens)
         self.vocab_size = self._encoding.n_vocab
         self.end_of_text_id = control_tokens["<|endoftext|>"]
+        self.end_of_turn_id = control_tokens["<|im_end|>"]
 
     def encode(self, text: str, allow_control_tokens: bool = False) -> list[int]:
         """Splits text into token ids. Unless allowed, the spelling of a control token is read as plain characters."""

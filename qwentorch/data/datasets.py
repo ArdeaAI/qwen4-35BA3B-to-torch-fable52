@@ -2,9 +2,12 @@
 
 import json
 import random
-from collections.abc import Iterator, Sequence
+import re
+from collections.abc import Iterator, Sequence, Sized
 from functools import partial
+from itertools import chain, repeat
 from pathlib import Path
+from typing import cast
 
 import torch
 from PIL import Image, ImageDraw
@@ -15,7 +18,10 @@ from torch.utils.data import DataLoader, Dataset
 from qwentorch.data.download import DATASETS_DIRECTORY, download
 from qwentorch.data.tokenizer import SampleEncoder, Tokenizer
 from qwentorch.types.batch import IGNORED_LABEL, BatchType, SampleType
+from qwentorch.types.chat import ChatMessageType, ReasoningEffortType
 
+# No conversation here carries reasoning, so each tells the model not to think. A prompt has to say the same.
+CONVERSATION_REASONING_EFFORT: ReasoningEffortType = "off"
 TINY_STORIES_URL = "https://huggingface.co/datasets/roneneldan/TinyStories/resolve/main/TinyStoriesV2-GPT4-train.txt"
 
 _SHAPE_COLORS = {"red": (220, 40, 40), "green": (40, 170, 70), "blue": (50, 90, 220), "yellow": (240, 210, 40), "purple": (150, 60, 190), "orange": (240, 140, 30)}
@@ -55,6 +61,30 @@ class ImageCaptionDataset(Dataset[SampleType]):
         return self.encoder.encode_document((self.directory / record["image"], record["text"]))
 
 
+class ConversationDataset(Dataset[SampleType]):
+    """Conversations, one per line of a JSON Lines file as `{"messages": [{"role": role, "content": [part, ...]}, ...]}`.
+
+    A part is `{"text": text}` or `{"image": path beside the file}`. Only what the assistant says is a target.
+    """
+
+    def __init__(self, conversations_path: Path, encoder: SampleEncoder, token_limit: int) -> None:
+        self.directory = conversations_path.parent
+        self.encoder = encoder
+        self.token_limit = token_limit  # a longer conversation is cut to this many tokens
+        self.records: list[dict[str, list[dict]]] = [json.loads(line) for line in conversations_path.read_text().splitlines()]
+
+    def __len__(self) -> int:
+        return len(self.records)
+
+    def __getitem__(self, index: int) -> SampleType:
+        messages = [
+            ChatMessageType(role=message["role"], content=tuple(self.directory / part["image"] if "image" in part else part["text"] for part in message["content"]))
+            for message in self.records[index]["messages"]
+        ]
+        sample = self.encoder.encode_chat(messages, CONVERSATION_REASONING_EFFORT)
+        return SampleType(token_ids=sample.token_ids[: self.token_limit], is_target=sample.is_target[: self.token_limit], images=sample.images)
+
+
 def collate(samples: Sequence[SampleType], padding_token_id: int) -> BatchType:
     """Stacks samples into a batch, padding the shorter ones at the end. Padding is never a target."""
     return BatchType(
@@ -64,22 +94,29 @@ def collate(samples: Sequence[SampleType], padding_token_id: int) -> BatchType:
     )
 
 
-def endless_batches(dataset: TextWindowDataset | ImageCaptionDataset, batch_size: int, padding_token_id: int, generator: torch.Generator) -> Iterator[BatchType]:
+def endless_batches(dataset: Dataset[SampleType], batch_size: int, padding_token_id: int, generator: torch.Generator) -> Iterator[BatchType]:
     """Shuffled batches without end: each pass over the dataset is in a new order.
 
     Raises:
         ValueError: The dataset cannot fill one batch.
     """
-    if len(dataset) < batch_size:
-        raise ValueError(f"the dataset holds {len(dataset)} samples, a batch needs {batch_size}")
+    # Every dataset here has a length, which torch's `Dataset` type leaves out.
+    sample_count = len(cast(Sized, dataset))
+    if sample_count < batch_size:
+        raise ValueError(f"the dataset holds {sample_count} samples, a batch needs {batch_size}")
     loader = DataLoader(dataset, batch_size, shuffle=True, drop_last=True, collate_fn=partial(collate, padding_token_id=padding_token_id), generator=generator)
-    while True:
-        yield from loader
+    return chain.from_iterable(repeat(loader))
 
 
 def token_stream(documents: Sequence[str], tokenizer: Tokenizer) -> Tensor:
     """Joins documents into one token stream, an end-of-text token after each."""
     return torch.tensor([token_id for document_ids in tokenizer.encode_batch(documents) for token_id in (*document_ids, tokenizer.end_of_text_id)], dtype=torch.int32)
+
+
+def _tiny_stories(megabytes: int, directory: Path) -> list[str]:
+    text = download(TINY_STORIES_URL, directory / f"first-{megabytes}mb.txt", megabytes * 2**20).read_text(errors="ignore")
+    # The download stops mid-story, so the last piece is dropped.
+    return [story.strip() for story in text.split("<|endoftext|>")[:-1]]
 
 
 def prepare_tiny_stories(tokenizer: Tokenizer, megabytes: int = 50, directory: Path = DATASETS_DIRECTORY / "tiny-stories") -> Tensor:
@@ -95,10 +132,30 @@ def prepare_tiny_stories(tokenizer: Tokenizer, megabytes: int = 50, directory: P
     """
     stream_path = directory / f"first-{megabytes}mb-tokens.pt"
     if not stream_path.exists():
-        text = download(TINY_STORIES_URL, directory / f"first-{megabytes}mb.txt", megabytes * 2**20).read_text(errors="ignore")
-        # The download stops mid-story, so the last piece is dropped.
-        torch.save(token_stream([story.strip() for story in text.split("<|endoftext|>")[:-1]], tokenizer), stream_path)
+        torch.save(token_stream(_tiny_stories(megabytes, directory), tokenizer), stream_path)
     return torch.load(stream_path, weights_only=True)
+
+
+def _conversation_line(user_parts: list[dict[str, str]], reply: str) -> str:
+    return json.dumps({"messages": [{"role": "user", "content": user_parts}, {"role": "assistant", "content": [{"text": reply}]}]}) + "\n"
+
+
+def prepare_story_conversations(megabytes: int = 50, directory: Path = DATASETS_DIRECTORY / "tiny-stories") -> Path:
+    """Turns each story of `prepare_tiny_stories` into a conversation, once: the user gives its first sentence to continue, the assistant replies with the rest.
+
+    Args:
+        megabytes: How much of the 2.2 GB corpus to take.
+        directory: Where the download and the conversations are kept.
+
+    Returns:
+        The conversations file, see `ConversationDataset`.
+    """
+    conversations_path = directory / f"first-{megabytes}mb-conversations.jsonl"
+    if not conversations_path.exists():
+        # A sentence ends at a full stop, question or exclamation mark, where a capital or a quote follows. A story of one sentence has nothing to reply with.
+        halves = (re.match(r"(.+?[.!?]\"?)\s+(?=[A-Z\"])(.+)", story, re.DOTALL) for story in _tiny_stories(megabytes, directory))
+        conversations_path.write_text("".join(_conversation_line([{"text": f"Continue this story: {halved[1]}"}], halved[2]) for halved in halves if halved))
+    return conversations_path
 
 
 def prepare_shapes(image_count: int = 5000, image_side: int = 64, directory: Path = DATASETS_DIRECTORY / "shapes") -> Path:
@@ -130,3 +187,25 @@ def prepare_shapes(image_count: int = 5000, image_side: int = 64, directory: Pat
             records.append({"image": f"images/{index:06d}.png", "text": f"a {size} {color} {shape} on a {background} background"})
         captions_path.write_text("".join(json.dumps(record) + "\n" for record in records))
     return captions_path
+
+
+def prepare_shape_conversations(image_count: int = 5000, image_side: int = 64, directory: Path = DATASETS_DIRECTORY / "shapes") -> Path:
+    """Turns each image of `prepare_shapes` into five questions about it, once.
+
+    The answer changes with the question, so a reply takes reading the image and the question both.
+
+    Returns:
+        The conversations file, see `ConversationDataset`.
+    """
+    captions_path = prepare_shapes(image_count, image_side, directory)
+    conversations_path = captions_path.with_name("conversations.jsonl")
+    if not conversations_path.exists():
+        lines = []
+        for record in (json.loads(line) for line in captions_path.read_text().splitlines()):
+            # A caption reads "a {size} {color} {shape} on a {background} background".
+            _, size, color, shape, _, _, background, _ = record["text"].split()
+            answers = {"What is in the image?": record["text"], "How big is the shape?": size, "What color is the shape?": color}
+            answers |= {"What shape is it?": shape, "What color is the background?": background}
+            lines += [_conversation_line([{"image": record["image"]}, {"text": question}], answer) for question, answer in answers.items()]
+        conversations_path.write_text("".join(lines))
+    return conversations_path

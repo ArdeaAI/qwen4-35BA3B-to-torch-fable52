@@ -2,19 +2,27 @@
 
 import argparse
 from dataclasses import fields
+from typing import get_args
 
 from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn, TimeRemainingColumn
 
 from qwentorch.api.training import start_training
-from qwentorch.types.training_config import TrainingConfigType
+from qwentorch.types.training_config import TrainingConfigType, TrainingStageType
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Pre-train a model on TinyStories and captioned shapes.")
-    # Every training setting is a flag, such as --step-count 500.
+    # The stage is read first: it sets the other flags' defaults.
+    stage_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    stage_help = "pretrain: stories and captioned shapes, from random weights; posttrain: conversations, from a run's weights (default: %(default)s)"
+    stage_parser.add_argument("--stage", choices=get_args(TrainingStageType.__value__), default="pretrain", help=stage_help)
+    defaults = TrainingConfigType.for_stage(stage_parser.parse_known_args()[0].stage)
+    parser = argparse.ArgumentParser(description="Train a model: pre-train it on documents, or post-train a pre-trained run on conversations.", parents=[stage_parser])
+    parser.add_argument("--starting-run", metavar="NAME", help="posttrain only: a directory name under models/ (default: the latest pre-trained run)")
+    # Every other training setting is a flag too, such as --step-count 500.
     for field in fields(TrainingConfigType):
-        parser.add_argument(f"--{field.name.replace('_', '-')}", type=field.type, default=field.default, metavar="VALUE", help="default: %(default)s")
+        if field.name not in ("stage", "starting_run"):
+            parser.add_argument(f"--{field.name.replace('_', '-')}", type=field.type, default=getattr(defaults, field.name), metavar="VALUE", help="default: %(default)s")
     console = Console()
     try:
         config = TrainingConfigType(**vars(parser.parse_args()))

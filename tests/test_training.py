@@ -1,16 +1,20 @@
 import json
 import re
+from dataclasses import replace
 from itertools import repeat
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
 
+from qwentorch.api import training
 from qwentorch.api.training import start_training
+from qwentorch.data.tokenizer import Tokenizer
 from qwentorch.model.conditional_generation import ConditionalGenerationModel
 from qwentorch.model.sparse_attention import Indexer
 from qwentorch.training.loop import train
-from qwentorch.types.batch import BatchType
+from qwentorch.types.batch import IGNORED_LABEL, BatchType
 from qwentorch.types.model_config import Qwen4ConfigType
 from qwentorch.types.training_config import TrainingConfigType
 
@@ -83,5 +87,57 @@ def test_a_run_cut_short_still_leaves_its_weights_and_figure(run_config: Trainin
 def test_a_bad_slug_fails_before_anything_is_written(run_config: TrainingConfigType) -> None:
     with pytest.raises(ValueError, match="slug"):
         start_training(TrainingConfigType(slug="Not A Slug"))
+
+    assert not Path("results").exists()
+
+
+def test_too_little_data_fails_before_anything_is_written(run_config: TrainingConfigType) -> None:
+    with pytest.raises(ValueError, match="a batch needs 10000"):
+        start_training(replace(run_config, batch_size=10_000))
+
+    assert not Path("results").exists()
+
+
+def test_post_training_starts_from_a_pre_trained_runs_weights_and_reads_conversations(
+    run_config: TrainingConfigType, tokenizer: Tokenizer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pretrained, steps = start_training(run_config)
+    list(steps)
+    # A post-trained run, named to sort last even when both start within one second: the default must pass over it.
+    post_training = replace(run_config, stage="posttrain", slug="zz-chat", sequence_length=64)
+    post_trained, steps = start_training(post_training)
+    list(steps)
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(training, "train", lambda model, text_config, batches, validation_batches, config, device: calls.append(locals()) or iter(()))
+
+    run, _ = start_training(replace(post_training, slug="zz-chat-again"))
+    chained_run, _ = start_training(replace(post_training, slug="zz-chat-chained", starting_run=post_trained.identity.name))
+
+    call, _ = calls
+    snapshot = torch.load(pretrained.snapshots_directory / "step-0000004.pt", map_location="cpu", weights_only=True)
+    assert all(torch.equal(tensor.cpu(), snapshot[name]) for name, tensor in call["model"].state_dict().items())
+    # One pass over the requests, a batch of questions after each batch of them.
+    requests, questions, *later_batches = (next(call["batches"]) for _ in range(58))
+    for row, labels in zip(requests.token_ids, requests.labels):
+        layout = (
+            r"<\|im_start\|>system\nReasoning effort is set to off.<\|im_end\|>\n<\|im_start\|>user\nContinue this story: Story \d+: once there was a tiny model.<\|im_end\|>\n"
+        )
+        assert re.match(layout, tokenizer.decode(row.tolist()))
+        assert tokenizer.decode(labels[labels != IGNORED_LABEL].tolist()) == "It read and read.<|im_end|>"
+    assert (len(requests.images), len(questions.images)) == (0, 4)
+    assert all(tokenizer.decode(labels[labels != IGNORED_LABEL].tolist()).endswith("<|im_end|>") for labels in questions.labels)
+    # The last two of the sixty requests are held out, and never trained on.
+    trained_on = "".join(tokenizer.decode(row.tolist()) for batch in (requests, *later_batches[::2]) for row in batch.token_ids)
+    held_out = "".join(tokenizer.decode(row.tolist()) for batch in call["validation_batches"] for row in batch.token_ids)
+    assert sorted(int(number) for number in re.findall(r"Story (\d+):", trained_on)) == list(range(58))
+    assert sorted(int(number) for number in re.findall(r"Story (\d+):", held_out)) == [58, 59]
+    saved, chained = (json.loads((started.results_directory / "training_config.json").read_text()) for started in (run, chained_run))
+    assert (saved["stage"], saved["starting_run"], saved["model_config_path"]) == ("posttrain", pretrained.identity.name, str(pretrained.snapshots_directory / "config.json"))
+    assert chained["starting_run"] == post_trained.identity.name
+
+
+def test_post_training_needs_a_run_to_start_from(run_config: TrainingConfigType) -> None:
+    with pytest.raises(ValueError, match="no pretrain run has left a snapshot"):
+        start_training(replace(run_config, stage="posttrain"))
 
     assert not Path("results").exists()

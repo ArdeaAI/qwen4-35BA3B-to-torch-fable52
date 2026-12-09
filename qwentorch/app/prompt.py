@@ -1,4 +1,4 @@
-"""`uv run prompt "my text"`: parse arguments, stream a completion from a snapshot."""
+"""`uv run prompt "my text"`: parse arguments, stream a continuation or a reply from a snapshot."""
 
 import argparse
 from dataclasses import fields
@@ -11,8 +11,8 @@ from qwentorch.types.generation_config import GenerationConfigType
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Continue a text with a trained snapshot.")
-    parser.add_argument("text", help="what the model continues")
+    parser = argparse.ArgumentParser(description="Prompt a trained snapshot: a pre-trained run continues the text, a post-trained run replies to it.")
+    parser.add_argument("text", help="what the model continues or replies to")
     parser.add_argument("--image", type=Path, action="append", default=[], metavar="PATH", help="an image for the model to see before the text; repeat for more")
     parser.add_argument("--run", metavar="NAME", help="a directory name under models/ (default: the latest run)")
     # Every generation setting is a flag, such as --temperature 0.7.
@@ -29,8 +29,8 @@ def main() -> None:
         parser.error(str(error))
 
     console.print(f"[dim]{run.snapshot_paths[-1]}[/dim]")
-    # `out` writes text as it is: no markup, no wrapping, so pieces join up into running text.
-    console.out(text, end="", style="bold", highlight=False)
+    # `out` writes text as it is: no markup, no wrapping, so pieces join up into running text. A reply starts its own line.
+    console.out(text, end="\n" if run.training_config.stage == "posttrain" else "", style="bold", highlight=False)
     try:
         for piece in pieces:
             console.out(piece, end="", highlight=False)

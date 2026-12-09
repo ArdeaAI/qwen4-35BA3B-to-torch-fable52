@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from qwentorch.types.training_config import TrainingConfigType
+
 
 @dataclass(frozen=True, kw_only=True)
 class RunIdentityType:
@@ -40,6 +42,7 @@ class StoredRunType:
     model_config_path: Path
     snapshot_paths: tuple[Path, ...]  # earliest step first, never empty
     results_directory: Path
+    training_config: TrainingConfigType
 
 
 @dataclass(frozen=True, kw_only=True)

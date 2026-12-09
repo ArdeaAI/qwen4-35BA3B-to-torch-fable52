@@ -32,9 +32,26 @@ Imports only point down: `app > api > {training, inference, data} > model > type
 ```
 uv run train                                  # pre-train configs/tiny.json on TinyStories and captioned shapes
 uv run train --slug my-run --step-count 500   # every training setting is a flag, see --help
-uv run prompt "Once upon a time"              # continue a text with the latest run's latest snapshot
+uv run train --stage posttrain                # post-train the latest pre-trained run on conversations
+uv run prompt "Once upon a time"              # prompt the latest run's latest snapshot
 uv run prompt "a" --image shape.png --run 20261209_015742-pretrain --temperature 0   # an image first, a named run, sampling flags
 ```
+
+A run is prompted the way it was trained:
+
+| Run | Trained on | `uv run prompt` |
+|---|---|---|
+| pre-trained | raw documents: stories, captioned shapes | continues the text |
+| post-trained | conversations: `Continue this story: ...`, five questions about a shape | replies to the text and ends its turn |
+
+A post-trained tiny model only answers what it was trained on:
+
+```
+uv run prompt "Continue this story: One day, a little dog named Max found a red ball."
+uv run prompt "What color is the shape?" --image datasets/shapes/5000-images-64px/images/000002.png --temperature 0
+```
+
+The image questions: `What is in the image?`, `How big is the shape?`, `What color is the shape?`, `What shape is it?`, `What color is the background?`
 
 A run is named `YYYYMMDD_HHMMSS-slug` and writes two directories:
 
