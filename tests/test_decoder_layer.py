@@ -21,7 +21,7 @@ def test_matches_reference(text_config: Qwen4TextConfigType, oracle_text_config:
     cos, sin = RotaryEmbedding(text_config)(torch.arange(token_ids.shape[1]).expand(3, *token_ids.shape))
     token_counts = create_compression_mask(oracle_text_config, streams, attention_mask=None)
 
-    our_streams, _ = ours(streams, cos, sin, token_ids)
+    our_streams, *_ = ours(streams, cos, sin, token_ids)
 
     # Looser than the default: our attention kernel rounds differently from the reference's, and randomly weighted experts amplify that thirtyfold.
     assert_close(our_streams, theirs(streams, (cos, sin), attention_mask=token_counts, ple_input_ids=token_ids), rtol=1e-4, atol=1e-3)

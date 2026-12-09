@@ -1,3 +1,4 @@
+import json
 from functools import partial
 
 import pytest
@@ -31,6 +32,23 @@ def config() -> Qwen4ConfigType:
 @pytest.fixture(scope="session")
 def text_config(config: Qwen4ConfigType) -> Qwen4TextConfigType:
     return config.text_config
+
+
+@pytest.fixture(scope="session")
+def micro_config_json() -> str:
+    """`tiny.json` shrunk until a training step takes milliseconds on a CPU. The vocabulary stays, so real token ids fit."""
+    raw = json.loads((CONFIGS_DIRECTORY / "tiny.json").read_text())
+    raw["text_config"] |= {"hidden_size": 64, "num_hidden_layers": 4, "layer_types": ["linear_attention"] * 3 + ["full_attention"], "num_attention_heads": 2}
+    raw["text_config"] |= {"indexer_budget": 16, "linear_num_key_heads": 2, "linear_num_value_heads": 2, "linear_key_head_dim": 16, "linear_value_head_dim": 16}
+    raw["text_config"] |= {"num_experts": 8, "num_experts_per_tok": 2, "moe_intermediate_size": 32, "shared_expert_intermediate_size": 32, "hc_lowrank": 8}
+    raw["text_config"] |= {"ple_embed_dim": 64, "ngram_vocab_size_base": 2000}
+    raw["vision_config"] |= {"depth": 1, "hidden_size": 32, "intermediate_size": 64, "num_heads": 2, "num_position_embeddings": 16, "out_hidden_size": 64}
+    return json.dumps(raw)
+
+
+@pytest.fixture(scope="session")
+def micro_config(micro_config_json: str) -> Qwen4ConfigType:
+    return Qwen4ConfigType.from_json(micro_config_json)
 
 
 @pytest.fixture

@@ -15,7 +15,7 @@ def test_text_logits_match_reference(
     reference_model: Qwen4MoeForConditionalGeneration, ported_model: ConditionalGenerationModel, config: Qwen4ConfigType, token_ids: Tensor
 ) -> None:
     with torch.no_grad():
-        our_logits, router_logits = ported_model(token_ids)
+        our_logits, router_logits, _ = ported_model(token_ids)
         their_logits = reference_model(input_ids=token_ids).logits
 
     assert_close(our_logits, their_logits)
@@ -29,7 +29,7 @@ def test_multimodal_logits_match_reference(
     mm_token_type_ids = (token_ids_with_images == config.image_token_id).int()
 
     with torch.no_grad():
-        our_logits, _ = ported_model(token_ids_with_images, images)
+        our_logits, *_ = ported_model(token_ids_with_images, images)
         their_logits = reference_model(input_ids=token_ids_with_images, pixel_values=pixel_values, image_grid_thw=image_grid_thw, mm_token_type_ids=mm_token_type_ids).logits
 
     assert_close(our_logits, their_logits)

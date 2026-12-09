@@ -59,14 +59,28 @@ class Experts(nn.Module):
         self.activation = ACTIVATIONS[config.hidden_act]
 
     def forward(self, states: Tensor, selected_experts: Tensor, routing_weights: Tensor) -> Tensor:
-        output = torch.zeros_like(states)
-        # This is where the sparsity pays: an expert runs only on the tokens routed to it.
-        for expert_index in selected_experts.unique():
-            token_index, slot_index = torch.where(selected_experts == expert_index)
-            gate, up = F.linear(states[token_index], self.gate_up_proj[expert_index]).chunk(2, dim=-1)
-            expert_output = F.linear(self.activation(gate) * up, self.down_proj[expert_index])
-            output.index_add_(0, token_index, expert_output * routing_weights[token_index, slot_index, None])
-        return output
+        """Runs each token through its selected experts and adds up their weighted outputs.
+
+        This is where the sparsity pays: an expert runs only on the tokens routed to it. The experts run side by side,
+        each on its own row of an (experts, busiest expert's load, hidden_size) grid, lighter rows padded with zeros.
+
+        Args:
+            states: (tokens, hidden_size).
+            selected_experts: (tokens, top_k) expert indices.
+            routing_weights: (tokens, top_k).
+        """
+        # Every (token, expert) pairing, ordered by expert, so each expert's tokens sit together.
+        order = selected_experts.flatten().argsort(stable=True)
+        expert, token = selected_experts.flatten()[order], order // selected_experts.shape[1]
+        load = torch.bincount(expert, minlength=self.gate_up_proj.shape[0])
+        # A pairing's seat in its expert's row: its rank among that expert's tokens.
+        seat = torch.arange(len(order), device=states.device) - (load.cumsum(0) - load)[expert]
+
+        grid = states.new_zeros(len(load), int(load.max()), states.shape[-1])
+        grid[expert, seat] = states[token]
+        gate, up = torch.bmm(grid, self.gate_up_proj.transpose(1, 2)).chunk(2, dim=-1)
+        expert_outputs = torch.bmm(self.activation(gate) * up, self.down_proj.transpose(1, 2))
+        return torch.zeros_like(states).index_add_(0, token, expert_outputs[expert, seat] * routing_weights.flatten()[order, None])
 
 
 class MixtureOfExperts(nn.Module):

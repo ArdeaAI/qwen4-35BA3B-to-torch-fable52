@@ -6,6 +6,7 @@ from torch import Tensor, nn
 from qwentorch.model.decoder_layer import DecoderLayer
 from qwentorch.model.gated_residual import StreamMixer
 from qwentorch.model.rotary_embedding import RotaryEmbedding
+from qwentorch.types.indexer_trace import IndexerTraceType
 from qwentorch.types.model_config import Qwen4TextConfigType
 
 
@@ -20,7 +21,7 @@ class TextModel(nn.Module):
         self.rotary_emb = RotaryEmbedding(config)
         self.hyper_connection_mixer = StreamMixer(config)
 
-    def forward(self, embeddings: Tensor, position_ids: Tensor, token_ids: Tensor) -> tuple[Tensor, Tensor]:
+    def forward(self, embeddings: Tensor, position_ids: Tensor, token_ids: Tensor) -> tuple[Tensor, Tensor, list[IndexerTraceType]]:
         """Runs the decoder stack.
 
         Args:
@@ -29,13 +30,16 @@ class TextModel(nn.Module):
             token_ids: (batch, sequence), hashed by the n-gram embeddings.
 
         Returns:
-            Hidden states (batch, sequence, hidden_size), and every layer's router logits (layers, batch * sequence, num_experts).
+            Hidden states (batch, sequence, hidden_size), every layer's router logits (layers, batch * sequence, num_experts),
+            and the indexer trace of each sparse-attention layer.
         """
         cos, sin = self.rotary_emb(position_ids)
         # Every residual stream starts as a copy of the embedding.
         streams = embeddings.repeat(1, 1, self.stream_count)
-        router_logits = []
+        router_logits, indexer_traces = [], []
         for layer in self.layers:
-            streams, layer_router_logits = layer(streams, cos, sin, token_ids)
+            streams, layer_router_logits, indexer_trace = layer(streams, cos, sin, token_ids)
             router_logits.append(layer_router_logits)
-        return self.hyper_connection_mixer(streams), torch.stack(router_logits)
+            if indexer_trace is not None:
+                indexer_traces.append(indexer_trace)
+        return self.hyper_connection_mixer(streams), torch.stack(router_logits), indexer_traces

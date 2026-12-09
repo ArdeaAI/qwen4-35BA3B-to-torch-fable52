@@ -8,6 +8,7 @@ from torch import Tensor, nn
 
 from qwentorch.model.multimodal_model import MultimodalModel
 from qwentorch.model.ngram_embedding import PerLayerEmbedding
+from qwentorch.types.indexer_trace import IndexerTraceType
 from qwentorch.types.model_config import Qwen4ConfigType
 
 
@@ -36,7 +37,7 @@ class ConditionalGenerationModel(nn.Module):
         # The vision tower has its own spread, so it is drawn again.
         self.model.visual.apply(partial(_initialize_weights, std=config.vision_config.initializer_range))
 
-    def forward(self, token_ids: Tensor, images: Sequence[Tensor] = ()) -> tuple[Tensor, Tensor]:
+    def forward(self, token_ids: Tensor, images: Sequence[Tensor] = ()) -> tuple[Tensor, Tensor, list[IndexerTraceType]]:
         """Scores the next token at every position.
 
         Args:
@@ -44,7 +45,8 @@ class ConditionalGenerationModel(nn.Module):
             images: The images that the sequence's image tokens stand for, see `MultimodalModel.forward`.
 
         Returns:
-            Logits (batch, sequence, vocab_size), and every layer's router logits (layers, batch * sequence, num_experts).
+            Logits (batch, sequence, vocab_size), every layer's router logits (layers, batch * sequence, num_experts),
+            and the indexer trace of each sparse-attention layer.
         """
-        hidden_states, router_logits = self.model(token_ids, images)
-        return self.lm_head(hidden_states), router_logits
+        hidden_states, router_logits, indexer_traces = self.model(token_ids, images)
+        return self.lm_head(hidden_states), router_logits, indexer_traces

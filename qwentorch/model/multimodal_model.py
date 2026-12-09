@@ -8,6 +8,7 @@ from torch import Tensor, nn
 
 from qwentorch.model.text_model import TextModel
 from qwentorch.model.vision_encoder import VisionEncoder
+from qwentorch.types.indexer_trace import IndexerTraceType
 from qwentorch.types.model_config import Qwen4ConfigType
 
 
@@ -48,7 +49,7 @@ class MultimodalModel(nn.Module):
         self.visual = VisionEncoder(config.vision_config)
         self.language_model = TextModel(config.text_config)
 
-    def forward(self, token_ids: Tensor, images: Sequence[Tensor] = ()) -> tuple[Tensor, Tensor]:
+    def forward(self, token_ids: Tensor, images: Sequence[Tensor] = ()) -> tuple[Tensor, Tensor, list[IndexerTraceType]]:
         """Encodes the images, then runs the decoder stack over text and images together.
 
         Args:

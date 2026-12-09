@@ -27,17 +27,26 @@ def test_matches_reference(text_config: Qwen4TextConfigType, oracle_text_config:
     token_counts = create_compression_mask(oracle_text_config, states, attention_mask=None)
 
     their_selection = build_selection_mask(theirs.indexer(states, (cos, sin), token_counts), sequence_length)
-    their_output, _ = theirs(states, (cos, sin), token_counts)
+    their_output, their_weights = theirs(states, (cos, sin), token_counts)
+    our_output, trace = ours(states, cos, sin)
 
-    assert torch.equal(ours.indexer(states, cos, sin), their_selection)
-    assert_close(ours(states, cos, sin), their_output)
+    assert torch.equal(ours.indexer(states, cos, sin)[0], their_selection)
+    assert_close(our_output, their_output)
+    # The trace: a block's attention is its most attended token's, heads added up, and only the blocks a query selected keep a score.
+    block_size, block_count = text_config.indexer_compress_ratio, sequence_length // text_config.indexer_compress_ratio
+    finished = torch.arange(block_count) < ((torch.arange(sequence_length) + 1) // block_size)[:, None]
+    assert_close(trace.block_attention, their_weights.sum(1)[..., : block_count * block_size].unflatten(-1, (block_count, block_size)).amax(-1))
+    assert torch.equal(trace.block_scores.isfinite(), their_selection[..., : block_count * block_size : block_size] & finished)
 
 
-def test_context_within_budget_gets_full_causal_attention(text_config: Qwen4TextConfigType) -> None:
-    sequence_length = text_config.indexer_budget
+# A context within the budget, and a longer one with the budget lifted.
+@pytest.mark.parametrize(("sequence_length", "selects_every_block"), [(64, False), (150, True)])
+def test_without_a_binding_budget_attention_is_fully_causal(text_config: Qwen4TextConfigType, sequence_length: int, selects_every_block: bool) -> None:
+    attention = SparseAttention(text_config)
+    attention.indexer.selects_every_block = selects_every_block
     states, cos, sin = random_inputs(text_config, sequence_length)
 
-    selection = SparseAttention(text_config).indexer(states, cos, sin)
+    selection, _ = attention.indexer(states, cos, sin)
 
     assert torch.equal(selection, torch.ones(sequence_length, sequence_length, dtype=torch.bool).tril().expand_as(selection))
 
@@ -49,4 +58,4 @@ def test_ignores_future_tokens(text_config: Qwen4TextConfigType, changed_from: i
     states, cos, sin = random_inputs(text_config, 150)
     changed = torch.cat((states[:, :changed_from], torch.randn_like(states[:, changed_from:])), dim=1)
 
-    assert_close(attention(changed, cos, sin)[:, :changed_from], attention(states, cos, sin)[:, :changed_from])
+    assert_close(attention(changed, cos, sin)[0][:, :changed_from], attention(states, cos, sin)[0][:, :changed_from])

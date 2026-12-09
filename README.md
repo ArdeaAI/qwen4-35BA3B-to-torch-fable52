@@ -26,3 +26,17 @@ tests/          # transformers is the test oracle, never imported by qwentorch
 ```
 
 Imports only point down: `app > api > {training, inference, data} > model > types`.
+
+## Usage
+
+```
+uv run train                                  # pre-train configs/tiny.json on TinyStories and captioned shapes
+uv run train --slug my-run --step-count 500   # every training setting is a flag, see --help
+```
+
+A run is named `YYYYMMDD_HHMMSS-slug` and writes two directories:
+
+| Directory | Holds |
+|---|---|
+| `models/<run>/` | `config.json`, weight snapshots `step-*.pt` |
+| `results/<run>/` | `steps.jsonl` (one line per step), `training_config.json`, `training.png` |

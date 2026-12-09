@@ -7,6 +7,7 @@ from qwentorch.model.gated_residual import GatedResidual, inject
 from qwentorch.model.mixture_of_experts import MixtureOfExperts
 from qwentorch.model.ngram_embedding import PerLayerEmbedding
 from qwentorch.model.sparse_attention import SparseAttention
+from qwentorch.types.indexer_trace import IndexerTraceType
 from qwentorch.types.model_config import Qwen4TextConfigType
 
 
@@ -26,7 +27,7 @@ class DecoderLayer(nn.Module):
         self.mlp_hyper_connection = GatedResidual(config)
         self.mlp = MixtureOfExperts(config)
 
-    def forward(self, streams: Tensor, cos: Tensor, sin: Tensor, token_ids: Tensor) -> tuple[Tensor, Tensor]:
+    def forward(self, streams: Tensor, cos: Tensor, sin: Tensor, token_ids: Tensor) -> tuple[Tensor, Tensor, IndexerTraceType | None]:
         """Runs the layer.
 
         Args:
@@ -36,15 +37,15 @@ class DecoderLayer(nn.Module):
             token_ids: (batch, sequence), for the n-gram embedding.
 
         Returns:
-            The updated streams, and the router logits (batch * sequence, num_experts).
+            The updated streams, the router logits (batch * sequence, num_experts), and a sparse-attention layer's indexer trace.
         """
         if self.ple is not None:
             streams = streams + self.ple(streams, token_ids)
 
         block_input, injection_gates = self.attn_hyper_connection(streams)
-        mixed = self.linear_attn(block_input) if self.layer_type == "linear_attention" else self.self_attn(block_input, cos, sin)
+        mixed, indexer_trace = (self.linear_attn(block_input), None) if self.layer_type == "linear_attention" else self.self_attn(block_input, cos, sin)
         streams = inject(streams, mixed, injection_gates)
 
         block_input, injection_gates = self.mlp_hyper_connection(streams)
         expert_output, router_logits = self.mlp(block_input)
-        return inject(streams, expert_output, injection_gates), router_logits
+        return inject(streams, expert_output, injection_gates), router_logits, indexer_trace

@@ -78,7 +78,7 @@ def test_a_mixed_batch_runs_through_the_model(
 
     batch = next(iter(loader))
     with torch.no_grad():
-        logits, _ = ported_model(batch.token_ids, batch.images)
+        logits, *_ = ported_model(batch.token_ids, batch.images)
 
     assert len(batch.images) == 3
     assert (batch.token_ids == config.image_token_id).sum() == 3 * 4

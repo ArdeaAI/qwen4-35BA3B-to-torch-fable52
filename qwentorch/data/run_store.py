@@ -1,1 +1,44 @@
 """Run persistence: `YYYYMMDD_HHMMSS-slug` naming, snapshots under `./models`, metrics under `./results`."""
+
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+import torch
+from torch import nn
+
+from qwentorch.types.run import RunIdentityType, TrainingStepType
+from qwentorch.types.training_config import TrainingConfigType
+
+MODELS_DIRECTORY = Path("models")
+RESULTS_DIRECTORY = Path("results")
+
+
+class RunStore:
+    """One run's files: its weights under `models/<run name>`, its measurements and figures under `results/<run name>`."""
+
+    def __init__(self, run: RunIdentityType, models_directory: Path = MODELS_DIRECTORY, results_directory: Path = RESULTS_DIRECTORY) -> None:
+        self.snapshots_directory = models_directory / run.name
+        self.results_directory = results_directory / run.name
+        # Both must be new: two runs never write into the same directory.
+        self.snapshots_directory.mkdir(parents=True)
+        self.results_directory.mkdir(parents=True)
+        self._steps_path = self.results_directory / "steps.jsonl"
+
+    def save_configs(self, model_config_json: str, training_config: TrainingConfigType) -> None:
+        """Keeps what a snapshot needs to be rebuilt, and what the results need to be reproduced."""
+        (self.snapshots_directory / "config.json").write_text(model_config_json)
+        (self.results_directory / "training_config.json").write_text(json.dumps(asdict(training_config), indent=2, default=str))
+
+    def record(self, step: TrainingStepType) -> None:
+        with self._steps_path.open("a") as steps_file:
+            steps_file.write(json.dumps(asdict(step)) + "\n")
+
+    def steps(self) -> list[TrainingStepType]:
+        return [TrainingStepType(**json.loads(line)) for line in self._steps_path.read_text().splitlines()]
+
+    def save_snapshot(self, model: nn.Module, step: int) -> Path:
+        """Saves the model's weights, under the same tensor names as the official checkpoint."""
+        path = self.snapshots_directory / f"step-{step:07d}.pt"
+        torch.save(model.state_dict(), path)
+        return path

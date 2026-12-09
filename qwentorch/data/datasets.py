@@ -2,14 +2,15 @@
 
 import json
 import random
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from functools import partial
 from pathlib import Path
 
 import torch
 from PIL import Image, ImageDraw
 from torch import Tensor
 from torch.nn.utils.rnn import pad_sequence
-from torch.utils.data import Dataset
+from torch.utils.data import DataLoader, Dataset
 
 from qwentorch.data.download import DATASETS_DIRECTORY, download
 from qwentorch.data.tokenizer import SampleEncoder, Tokenizer
@@ -61,6 +62,19 @@ def collate(samples: Sequence[SampleType], padding_token_id: int) -> BatchType:
         labels=pad_sequence([sample.token_ids.masked_fill(~sample.is_target, IGNORED_LABEL) for sample in samples], batch_first=True, padding_value=IGNORED_LABEL),
         images=[image for sample in samples for image in sample.images],
     )
+
+
+def endless_batches(dataset: TextWindowDataset | ImageCaptionDataset, batch_size: int, padding_token_id: int, generator: torch.Generator) -> Iterator[BatchType]:
+    """Shuffled batches without end: each pass over the dataset is in a new order.
+
+    Raises:
+        ValueError: The dataset cannot fill one batch.
+    """
+    if len(dataset) < batch_size:
+        raise ValueError(f"the dataset holds {len(dataset)} samples, a batch needs {batch_size}")
+    loader = DataLoader(dataset, batch_size, shuffle=True, drop_last=True, collate_fn=partial(collate, padding_token_id=padding_token_id), generator=generator)
+    while True:
+        yield from loader
 
 
 def token_stream(documents: Sequence[str], tokenizer: Tokenizer) -> Tensor:
