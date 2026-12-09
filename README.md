@@ -1,15 +1,163 @@
 # qwen4-35BA3B-to-torch
-Going to see if I can get qwen into torch
 
-I want to try to get Qwen4-35B-A3B translated into a pytorch model. The weights don't matter. I am talking about the actual python code for pytorch for it to have the same model topology, activations, etc. This is an educational repo for me to learn this as I walk through it.
+Qwen4-35B-A3B's architecture in plain PyTorch, small enough to read and to train on a laptop.
 
-The goal is to be able to see how training works by feeding it material to train on, and then having it do predections from a base-level after pre-training. We will then get into what post-training looks like.
+This is an educational port of the model's topology, not its weights. The full-size model is built only to check that every tensor matches the official checkpoint. A tiny copy of the same architecture is then pre-trained, prompted, and post-trained, so each stage of a language model's life can be watched end to end.
 
-We want to have lots of developer niceties such as it saving model snapshots per run in the ignored `./models/` dir and the helpful results to see with matplotlib graphs in the `./results/` dir. Each of these should be automatically named `YYYYMMDD_HHMMSS-slug-for-run`. The data we use should remain organized in `./datasets/`.
+> Written by Claude Fable 5.2 in the Claude Code CLI, one reviewed phase per commit. It is one of several builds of the same brief by different models and agents, kept to compare their choices and code style.
 
-We want to use `uv` and `poethepoet` for running scripts so that I can either run something like `uv run train` with a default dataset, `uv run prompt "my text"`, or `uv run app` which will start a nice TUI using `https://ratatui.rs/` that uses arrow keys, enter, space, and backspace for navigation and selection. The TUI can have 'q' for quit, but it should not override any default terminal behaviors like `ctrl-c` or taking over mouse control/scrolling.
+## Contents
 
-## Layout
+- [What is ported](#what-is-ported)
+- [Quick start](#quick-start)
+- [Usage](#usage)
+- [How it is checked](#how-it-is-checked)
+- [Project layout](#project-layout)
+- [Development](#development)
+- [Limitations](#limitations)
+- [License](#license)
+
+## What is ported
+
+```
+tokens > embedding (248,320 x 2048) > copied into 4 residual streams
+images > vision transformer (27 blocks) > patch merger > spliced in at image tokens
+  40 decoder layers, in the pattern [DeltaNet, DeltaNet, DeltaNet, sparse attention] x 10
+    each layer: gated residual > sequence mixer > gated residual > mixture of experts
+    layer 2 only: a hashed bigram and trigram embedding is added first
+  mixer collapses the 4 streams > output head
+  multi-token prediction head: 1 more sparse-attention layer, drafting the tokens after the next
+```
+
+| Part | File in `qwentorch/model/` |
+|---|---|
+| 4 residual streams (hyper-connections) | `gated_residual.py` |
+| Gated DeltaNet, the linear attention of 3 layers in 4 | `gated_delta_net.py` |
+| Sparse attention: an indexer picks what each query attends to | `sparse_attention.py` |
+| Mixture of experts: 256 experts, 8 routed per token, 1 shared | `mixture_of_experts.py` |
+| Hashed n-gram embedding | `ngram_embedding.py` |
+| Rotary positions over time, height and width | `rotary_embedding.py` |
+| Vision tower and image splice | `vision_encoder.py`, `multimodal_model.py` |
+| Multi-token prediction head | `multi_token_prediction.py` |
+| State for token-by-token generation | `decoding_cache.py` |
+
+Two configs share this topology:
+
+| | `configs/qwen4-35b-a3b.json` | `configs/tiny.json` |
+|---|---|---|
+| Role | official, verbatim: shape checks only | everything that trains |
+| Hidden size | 2048 | 256 |
+| Decoder layers | 40 | 8 |
+| Experts | 256 | 32 |
+| Vision blocks | 27 | 4 |
+| Vocabulary | 248,320 | 248,320 |
+
+The tiny model has 162.5M parameters, most of them in the embedding and output head of the real vocabulary.
+
+## Quick start
+
+Needs [uv](https://docs.astral.sh/uv/) and Python 3.14. The device is MPS when there is one, else CUDA, else the CPU. Only MPS and the CPU have been run.
+
+```
+git clone https://github.com/ArdeaAI/qwen4-35BA3B-to-torch-claude.git
+cd qwen4-35BA3B-to-torch-claude
+uv sync
+
+uv run train                        # pre-train the tiny model
+uv run prompt "Once upon a time"    # it continues the text
+uv run train --stage posttrain      # teach it to hold a conversation
+uv run prompt "Continue this story: One day, a little dog named Max found a red ball."
+```
+
+The first run fetches the official tokenizer and 50 MB of [TinyStories](https://huggingface.co/datasets/roneneldan/TinyStories) into `datasets/`, and draws 5,000 captioned images of shapes there.
+
+## Usage
+
+### Train
+
+```
+uv run train                                  # pre-train on stories and captioned shapes, from random weights
+uv run train --stage posttrain                # post-train the latest pre-trained run on conversations
+uv run train --slug my-run --step-count 500   # every setting is a flag
+uv run train --help
+```
+
+| Flag | Default | Sets |
+|---|---|---|
+| `--stage` | `pretrain` | `pretrain` or `posttrain` |
+| `--starting-run` | latest pre-trained run | the run post-training starts from |
+| `--slug` | the stage | the run's name |
+| `--step-count` | 1500, post-training 1000 | optimizer steps |
+| `--model-config-path` | `configs/tiny.json` | the model to build |
+| `--dense-attention-step-count` | 500, post-training 0 | steps before sparse attention's budget applies |
+| `--draft-step-count` | 2 | tokens after the next one that the multi-token prediction head drafts; 0 turns it off |
+
+A run is named `YYYYMMDD_HHMMSS-slug` and writes two directories. `ctrl-c` stops it cleanly: it still leaves its latest snapshot and its figure.
+
+| Directory | Holds |
+|---|---|
+| `models/<run>/` | `config.json`, weight snapshots `step-*.pt` |
+| `results/<run>/` | `steps.jsonl` (one line per step), `training_config.json`, `training.png` |
+
+The objective adds four losses: the next token, the drafted tokens, the experts' load balance, and the indexers' imitation of attention. Each drafted token is another pass over the vocabulary, so drafting costs speed on text:
+
+| `--draft-step-count` | Speed on text |
+|---|---|
+| 0 | 1 |
+| 1 | about 0.7 |
+| 2 | about 0.5 |
+
+### Prompt
+
+```
+uv run prompt "Once upon a time"                          # the latest run's latest snapshot
+uv run prompt "What color is the shape?" --image datasets/shapes/5000-images-64px/images/000002.png --temperature 0
+uv run prompt "a" --run <run> --max-new-tokens 50         # a named run
+```
+
+A run is prompted the way it was trained:
+
+| Run | Trained on | `uv run prompt` |
+|---|---|---|
+| pre-trained | raw documents: stories, captioned shapes | continues the text |
+| post-trained | conversations: `Continue this story: ...`, five questions about a shape | replies and ends its turn |
+
+A post-trained tiny model only answers what it was trained on. The image questions are `What is in the image?`, `How big is the shape?`, `What color is the shape?`, `What shape is it?` and `What color is the background?`
+
+Sampling flags: `--temperature` (1.0, 0 takes the likeliest token), `--top-k` (20), `--top-p` (0.95), `--max-new-tokens` (200). `--image` can be repeated.
+
+### TUI
+
+```
+uv run app
+```
+
+Train, prompt and browse past runs with their loss curves, by keys alone:
+
+| Key | Does |
+|---|---|
+| `↑` `↓` | move |
+| `enter` | open, start |
+| `space` | change the highlighted setting: step to its next choice, or type it until `enter` |
+| `backspace` | back, which stops a run or a reply in progress |
+| `q` | quit |
+
+`ctrl-c` interrupts it as it does any program, and the mouse stays the terminal's.
+
+## How it is checked
+
+No weights are downloaded. The official checkpoint contributes its config and the name and shape of every tensor, read from the file headers.
+
+| Claim | Check |
+|---|---|
+| Same parameters as the official model | the full-size state dict equals the checkpoint's tensor names and shapes, all of them |
+| Same forward pass | each module, and the whole model on text and images, equals `transformers`' `Qwen4MoeForConditionalGeneration` on shared random weights |
+| Generation cache is exact | logits fed token by token equal logits over the whole sequence |
+| Multi-token prediction head | `transformers` drops these weights, so the head follows [SGLang](https://github.com/sgl-project/sglang)'s serving code and is tested against a transcription of it |
+
+`transformers` is a test dependency only. Nothing under `qwentorch/` imports it.
+
+## Project layout
 
 ```
 qwentorch/
@@ -20,66 +168,38 @@ qwentorch/
 ├── inference/  # generation loop, sampling
 ├── data/       # tokenizer, datasets, run snapshots and results
 └── types/      # config and run types
-configs/        # qwen4-35b-a3b.json (official, verbatim), tiny.json (same topology, laptop scale)
+configs/        # qwen4-35b-a3b.json (official), tiny.json (laptop scale)
 scripts/        # fetch_reference.py: official config and tensor shapes, no weights
-tests/          # transformers is the test oracle, never imported by qwentorch
+tests/          # one file per module, plus the oracle harness
+datasets/  models/  results/   # created on use, ignored by git
 ```
 
 Imports only point down: `app > api > {training, inference, data} > model > types`.
 
-## Usage
+## Development
 
 ```
-uv run train                                  # pre-train configs/tiny.json on TinyStories and captioned shapes
-uv run train --slug my-run --step-count 500   # every training setting is a flag, see --help
-uv run train --stage posttrain                # post-train the latest pre-trained run on conversations
-uv run train --draft-step-count 0             # next-token loss alone: the multi-token prediction head is left untrained
-uv run prompt "Once upon a time"              # prompt the latest run's latest snapshot
-uv run prompt "a" --image shape.png --run 20261209_015742-pretrain --temperature 0   # an image first, a named run, sampling flags
-uv run app                                    # all of it from a TUI: train, prompt, browse runs
+uv run poe devops    # lint, types, tests: the gate for every change
+uv run poe lint      # ruff check
+uv run poe format    # ruff format
+uv run poe types     # ty
+uv run poe test      # pytest
+uv run scripts/fetch_reference.py   # refresh the official config and the tensor-shape fixture
 ```
 
-A run is prompted the way it was trained:
+The tests download the tokenizer on first use, and two of the TUI tests drive the app in a real pseudo-terminal.
 
-| Run | Trained on | `uv run prompt` |
-|---|---|---|
-| pre-trained | raw documents: stories, captioned shapes | continues the text |
-| post-trained | conversations: `Continue this story: ...`, five questions about a shape | replies to the text and ends its turn |
+## Limitations
 
-A post-trained tiny model only answers what it was trained on:
+- **Weights:** official weights are never loaded. The names and shapes match, but loading them is untested and the full model does not fit in laptop memory.
+- **Sparse attention:** selection is a mask over dense attention. It computes the same result without the speed a gathering kernel would give.
+- **Multi-token prediction:** the head is trained but generation does not use it. Its training objective is this repo's choice, since no public source states Qwen's.
+- **Optimizer:** plain AdamW.
+- **Input:** text and still images, no video.
+- **Snapshots:** a snapshot loads only into the code that saved it. One saved before the model changed is refused with a message.
 
-```
-uv run prompt "Continue this story: One day, a little dog named Max found a red ball."
-uv run prompt "What color is the shape?" --image datasets/shapes/5000-images-64px/images/000002.png --temperature 0
-```
+## License
 
-The image questions: `What is in the image?`, `How big is the shape?`, `What color is the shape?`, `What shape is it?`, `What color is the background?`
+[MIT with attribution](LICENSE). Copyright (c) 2026 Ardea AI Corp.
 
-A run is named `YYYYMMDD_HHMMSS-slug` and writes two directories:
-
-| Directory | Holds |
-|---|---|
-| `models/<run>/` | `config.json`, weight snapshots `step-*.pt` |
-| `results/<run>/` | `steps.jsonl` (one line per step), `training_config.json`, `training.png` |
-
-Training holds the model to more than the next token. At every position the multi-token prediction head (`mtp.*` in the checkpoint) drafts the `--draft-step-count` tokens after it, and their loss joins the objective at `--draft-loss-weight`:
-
-| `--draft-step-count` | Trains | Speed on text |
-|---|---|---|
-| 0 | body | 1 |
-| 1 | body and head, one token past the next | about 0.7 |
-| 2 (default) | body and head, two tokens past the next | about 0.5 |
-
-Each drafted token is another pass over the vocabulary. Prompting does not use the head.
-
-`uv run app` is driven by keys alone:
-
-| Key | Does |
-|---|---|
-| `↑` `↓` | move |
-| `enter` | open, start |
-| `space` | change the highlighted setting: step to its next choice, or type it until `enter` |
-| `backspace` | back, which stops a run or a reply in progress |
-| `q` | quit |
-
-`ctrl-c` interrupts it as it does any program, and the mouse stays the terminal's. A run stopped either way leaves its latest snapshot and its figure.
+Qwen4-35B-A3B is the Qwen team's model, [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) on Hugging Face. This repository contains none of its weights.
