@@ -1,12 +1,9 @@
-from functools import partial
-
 import pytest
 import torch
 from torch import Tensor
 from torch.testing import assert_close
 from transformers import Qwen4MoeTextConfig
 from transformers.masking_utils import build_selection_mask, create_compression_mask
-from transformers.models.qwen4_moe import modeling_qwen4_moe
 from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeTextAttention
 
 from qwentorch.model.rotary_embedding import RotaryEmbedding
@@ -23,9 +20,7 @@ def random_inputs(text_config: Qwen4TextConfigType, sequence_length: int) -> tup
 
 # 3 tokens: no block has finished. 150: more than the budget, so the selection is truly sparse, and the last block is unfinished.
 @pytest.mark.parametrize("sequence_length", [3, 150])
-def test_matches_reference(text_config: Qwen4TextConfigType, oracle_text_config: Qwen4MoeTextConfig, sequence_length: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Block scores tie often (many are exactly zero). The reference leaves ties to `topk` unless asked to be deterministic.
-    monkeypatch.setattr(modeling_qwen4_moe, "select_topk_indices", partial(modeling_qwen4_moe.select_topk_indices, deterministic=True))
+def test_matches_reference(text_config: Qwen4TextConfigType, oracle_text_config: Qwen4MoeTextConfig, sequence_length: int) -> None:
     theirs, ours = Qwen4MoeTextAttention(oracle_text_config, layer_idx=3), SparseAttention(text_config)
     share_random_weights(theirs, ours)
     states, cos, sin = random_inputs(text_config, sequence_length)

@@ -39,6 +39,7 @@ def test_unmodeled_key_is_rejected() -> None:
         {"hc_count": 1},
         {"ple_embed_dim": 250},
         {"ple_layer_ids": (4,)},
+        {"tie_word_embeddings": True},
     ],
 )
 def test_invalid_architecture_is_rejected(broken_fields: dict[str, Any]) -> None:

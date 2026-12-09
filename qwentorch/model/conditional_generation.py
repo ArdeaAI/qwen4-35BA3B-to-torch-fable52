@@ -1,1 +1,46 @@
 """Top-level model: multimodal body, language-model head, multi-token prediction head."""
+
+from functools import partial
+
+import torch
+from torch import Tensor, nn
+
+from qwentorch.model.multimodal_model import MultimodalModel
+from qwentorch.model.ngram_embedding import PerLayerEmbedding
+from qwentorch.types.model_config import Qwen4ConfigType
+
+
+def _initialize_weights(module: nn.Module, std: float) -> None:
+    """The reference's scheme for stock layers. Our own modules initialize their parameters where they create them."""
+    if isinstance(module, (nn.Linear, nn.Conv1d, nn.Embedding)):
+        nn.init.normal_(module.weight, std=std)
+    if isinstance(module, (nn.Linear, nn.Conv1d)) and module.bias is not None:
+        nn.init.zeros_(module.bias)
+    if isinstance(module, nn.Embedding) and module.padding_idx is not None:
+        with torch.no_grad():
+            module.weight[module.padding_idx].zero_()
+    if isinstance(module, PerLayerEmbedding):
+        # Visited after its convolution, so this wins: n-gram features start out unspread.
+        nn.init.zeros_(module.conv1d.weight)
+
+
+class ConditionalGenerationModel(nn.Module):
+    """The whole model, laid out like the checkpoint: the body under `model`, then the head that turns hidden states into token logits."""
+
+    def __init__(self, config: Qwen4ConfigType) -> None:
+        super().__init__()
+        self.model = MultimodalModel(config)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.apply(partial(_initialize_weights, std=config.text_config.initializer_range))
+
+    def forward(self, token_ids: Tensor) -> tuple[Tensor, Tensor]:
+        """Scores the next token at every position.
+
+        Args:
+            token_ids: (batch, sequence).
+
+        Returns:
+            Logits (batch, sequence, vocab_size), and every layer's router logits (layers, batch * sequence, num_experts).
+        """
+        hidden_states, router_logits = self.model(token_ids)
+        return self.lm_head(hidden_states), router_logits

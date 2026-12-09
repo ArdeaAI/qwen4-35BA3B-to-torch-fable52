@@ -31,6 +31,7 @@ _IGNORED_TEXT_KEYS = frozenset(
         "full_attention_interval",  # restates layer_types
         "partial_rotary_factor",  # restates rope_parameters.partial_rotary_factor
         "mamba_ssm_dtype",  # not read by the reference
+        "split_ngram_parts",  # checkpoint storage: how many shards each n-gram table is saved in
     }
 )
 _IGNORED_VISION_KEYS = frozenset(
@@ -135,7 +136,6 @@ class Qwen4TextConfigType:
     heads_per_ngram: int
     ngram_vocab_size_base: int
     make_ngram_vocab_size_divisible_by: int
-    split_ngram_parts: int
     seed: int = 1234  # absent from the official config; the reference's default
 
     # Multi-token prediction ("mtp").
@@ -149,6 +149,7 @@ class Qwen4TextConfigType:
 
         _require(len(self.layer_types) == self.num_hidden_layers, "layer_types needs one entry per hidden layer")
         _require(set(self.layer_types) <= {"linear_attention", "full_attention"}, f"unsupported layer types in {self.layer_types}")
+        _require(not self.tie_word_embeddings, "the output head has its own weights, untied from the token embedding")
         _require(self.num_attention_heads % self.num_key_value_heads == 0, "num_attention_heads must be a multiple of num_key_value_heads")
         _require(self.rope_parameters.rope_type == "default", f"unsupported rope_type {self.rope_parameters.rope_type!r}")
         _require(2 * sum(self.rope_parameters.mrope_section) == rotary_dim, f"mrope_section must sum to half the rotary dimension ({rotary_dim})")
