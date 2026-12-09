@@ -20,6 +20,9 @@ qwentorch/
 ├── inference/  # generation loop, sampling
 ├── data/       # tokenizer, datasets, run snapshots and results
 └── types/      # config and run types
+configs/        # qwen4-35b-a3b.json (official, verbatim), tiny.json (same topology, laptop scale)
+scripts/        # fetch_reference.py: official config and tensor shapes, no weights
+tests/          # transformers is the test oracle, never imported by qwentorch
 ```
 
 Imports only point down: `app > api > {training, inference, data} > model > types`.
