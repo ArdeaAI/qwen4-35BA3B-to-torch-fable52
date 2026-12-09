@@ -5,7 +5,7 @@ Field names are the official keys, so a config file and these types read side by
 
 import json
 import math
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Any, Literal, Self
 
 if TYPE_CHECKING:
@@ -166,6 +166,14 @@ class Qwen4TextConfigType:
             all(1 <= layer_id <= self.num_hidden_layers and self.layer_types[layer_id - 1] == "linear_attention" for layer_id in self.ple_layer_ids),
             "ple_layer_ids must be one-indexed linear_attention layers",
         )
+        _require(len(self.mtp.layer_types) == self.mtp.num_hidden_layers == self.mtp_num_hidden_layers, "mtp.layer_types needs one entry per multi-token prediction layer")
+        _require(not self.mtp_use_dedicated_embeddings, "the multi-token prediction head reads the body's token embeddings")
+        _require(self.mtp.mtp_use_hidden_state_from_layer is None, "the multi-token prediction head continues from the body's last layer")
+
+    def for_multi_token_prediction(self) -> Self:
+        """The config of the multi-token prediction head's own layers, which carry no n-gram embedding."""
+        rope_parameters = replace(self.rope_parameters, rope_theta=self.mtp.rope_theta)
+        return replace(self, num_hidden_layers=self.mtp.num_hidden_layers, layer_types=self.mtp.layer_types, ple_layer_ids=(), rope_parameters=rope_parameters)
 
 
 @dataclass(frozen=True, kw_only=True)

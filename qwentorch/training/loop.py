@@ -8,7 +8,7 @@ from torch import nn
 
 from qwentorch.model.conditional_generation import ConditionalGenerationModel
 from qwentorch.model.sparse_attention import Indexer
-from qwentorch.training.losses import indexer_imitation_loss, load_balancing_loss, next_token_loss
+from qwentorch.training.losses import draft_loss, indexer_imitation_loss, load_balancing_loss, next_token_loss
 from qwentorch.training.optimizer import build_optimizer, learning_rate_at
 from qwentorch.types.batch import BatchType
 from qwentorch.types.model_config import Qwen4TextConfigType
@@ -43,8 +43,9 @@ def train(
     Sparse attention starts dense: for the first `dense_attention_step_count` steps a query attends to its whole past,
     and the indexers learn from where that attention goes. Then the budget applies and attention sees only what they select.
 
-    The three losses add up to one objective, yet stay apart in effect: the indexers learn from the imitation loss alone,
-    and nothing else learns from it.
+    The losses add up to one objective, yet stay apart in effect: the indexers learn from the imitation loss alone,
+    and nothing else learns from it. The drafts' loss teaches the multi-token prediction head, and the body through it:
+    the body's streams have to hold what predicts the tokens after the next one too.
 
     Args:
         model: Already on `device`.
@@ -68,11 +69,12 @@ def train(
             group["lr"] = learning_rate_at(step, config)
 
         batch = batch.to(device)
-        logits, router_logits, indexer_traces = model(batch.token_ids, batch.images)
+        logits, router_logits, indexer_traces, draft_logits = model.forward_with_drafts(batch.token_ids, batch.images, config.draft_step_count)
         next_token = next_token_loss(logits, batch.labels)
+        drafts = draft_loss(draft_logits, batch.labels)
         load_balancing = load_balancing_loss(router_logits, text_config.num_experts_per_tok)
         indexer = sum((indexer_imitation_loss(trace) for trace in indexer_traces), start=logits.new_zeros(())) / max(len(indexer_traces), 1)
-        loss = next_token + text_config.router_aux_loss_coef * load_balancing + indexer
+        loss = next_token + config.draft_loss_weight * drafts + text_config.router_aux_loss_coef * load_balancing + indexer
         if not loss.isfinite():
             raise FloatingPointError(f"the loss is {loss.item()} at step {step}")
 
@@ -82,6 +84,7 @@ def train(
         optimizer.step()
 
         measured = {"next_token_loss": next_token.item(), "load_balancing_loss": load_balancing.item(), "indexer_loss": indexer.item()}
+        measured["draft_loss"] = drafts.item() if draft_logits else None
         tokens_per_second = batch.token_ids.numel() / (time.perf_counter() - started)
         validates = step % config.validate_every == 0 or step == config.step_count
         yield TrainingStepType(

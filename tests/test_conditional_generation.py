@@ -7,9 +7,6 @@ from qwentorch.model.conditional_generation import ConditionalGenerationModel
 from qwentorch.types.model_config import Qwen4ConfigType
 from tests.oracle import CONFIGS_DIRECTORY, load_checkpoint_tensor_shapes, pack_images_for_reference
 
-# Checkpoint tensors with no module yet: the multi-token prediction head.
-UNBUILT_PREFIXES = ("mtp.",)
-
 
 def test_text_logits_match_reference(
     reference_model: Qwen4MoeForConditionalGeneration, ported_model: ConditionalGenerationModel, config: Qwen4ConfigType, token_ids: Tensor
@@ -48,6 +45,18 @@ def test_cached_logits_equal_uncached(ported_model: ConditionalGenerationModel, 
     assert cache.next_position.tolist() == [147, 150]
 
 
+def test_drafting_adds_the_heads_router_logits_and_indexer_trace_to_the_bodys(ported_model: ConditionalGenerationModel, token_ids: Tensor) -> None:
+    with torch.no_grad():
+        logits, router_logits, indexer_traces = ported_model(token_ids)
+        drafted_logits, drafted_router_logits, drafted_indexer_traces, draft_logits = ported_model.forward_with_drafts(token_ids, (), draft_step_count=2)
+
+    assert_close(drafted_logits, logits)
+    # One layer in the head, run once per step.
+    assert len(drafted_router_logits) == len(router_logits) + 2 and torch.equal(drafted_router_logits[:-2], router_logits)
+    assert len(drafted_indexer_traces) == len(indexer_traces) + 1
+    assert [step_logits.shape for step_logits in draft_logits] == [logits.shape] * 2
+
+
 def test_tensor_names_and_shapes_match_the_checkpoint() -> None:
     config = Qwen4ConfigType.from_json((CONFIGS_DIRECTORY / "qwen4-35b-a3b.json").read_text())
     # Shapes without storage: the real weights would not fit in memory.
@@ -56,13 +65,13 @@ def test_tensor_names_and_shapes_match_the_checkpoint() -> None:
 
     our_shapes = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
 
-    assert our_shapes == {name: shape for name, shape in load_checkpoint_tensor_shapes().items() if not name.startswith(UNBUILT_PREFIXES)}
+    assert our_shapes == load_checkpoint_tensor_shapes()
 
 
 def test_initialization_matches_reference(reference_model: Qwen4MoeForConditionalGeneration, config: Qwen4ConfigType) -> None:
     their_parameters = dict(reference_model.named_parameters())
 
-    for name, ours in ConditionalGenerationModel(config).named_parameters():
+    for name, ours in ConditionalGenerationModel(config).model.named_parameters(prefix="model"):
         theirs = their_parameters[name]
         if theirs.std() == 0:
             assert torch.equal(ours, theirs), name
@@ -70,3 +79,20 @@ def test_initialization_matches_reference(reference_model: Qwen4MoeForConditiona
             # Two independent random draws: their spreads agree to within five standard errors.
             # Smaller parameters (the eight decay rates of a DeltaNet layer) are too few draws to compare.
             assert_close(ours.std(), theirs.std(), rtol=5 / theirs.numel() ** 0.5, atol=0, msg=name)
+
+
+def test_the_drafting_head_starts_like_the_body(config: Qwen4ConfigType) -> None:
+    """The reference has no multi-token prediction head to hold ours to. Its layer and mixer are held to the body's, built the same way."""
+    model = ConditionalGenerationModel(config)
+    head, body = model.mtp, model.model.language_model
+
+    assert not head.pre_fc_norm_embedding.weight.any() and not head.pre_fc_norm_hidden.weight.any()
+    for linear in (head.fc_embedding, head.fc_hidden):
+        assert_close(linear.weight.std(), torch.tensor(config.text_config.initializer_range), rtol=5 / linear.weight.numel() ** 0.5, atol=0)
+    # Layer 3 is the body's first sparse-attention layer.
+    for ours, twin_module in ((head.layers[0], body.layers[3]), (head.hyper_connection_mixer, body.hyper_connection_mixer)):
+        for (name, parameter), twin in zip(ours.named_parameters(), twin_module.parameters(), strict=True):
+            if twin.std() == 0:
+                assert torch.equal(parameter, twin), name
+            elif twin.numel() >= 100:
+                assert_close(parameter.std(), twin.std(), rtol=5 / twin.numel() ** 0.5, atol=0, msg=name)

@@ -30,6 +30,8 @@ class TrainingConfigType:
     weight_decay: float = 0.1
     gradient_clip_norm: float = 1.0
     dense_attention_step_count: int = 500  # steps before sparse attention's budget applies
+    draft_step_count: int = 2  # tokens past the next one that the multi-token prediction head learns to draft at every position. 0 leaves it untrained
+    draft_loss_weight: float = 0.3  # the drafts' weight in the objective, where the next token's is 1
 
     validate_every: int = 100
     validation_batch_count: int = 4
@@ -52,8 +54,9 @@ class TrainingConfigType:
             raise ValueError("max_image_pixels must be at least min_image_pixels")
         if self.learning_rate <= 0 or self.gradient_clip_norm <= 0:
             raise ValueError("learning_rate and gradient_clip_norm must be positive")
-        if self.weight_decay < 0 or self.dense_attention_step_count < 0:
-            raise ValueError("weight_decay and dense_attention_step_count cannot be negative")
+        for name in ("weight_decay", "dense_attention_step_count", "draft_step_count", "draft_loss_weight"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name} cannot be negative")
 
     @classmethod
     def for_stage(cls, stage: TrainingStageType) -> Self:

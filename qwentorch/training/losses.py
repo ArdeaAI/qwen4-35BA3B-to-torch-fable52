@@ -1,5 +1,8 @@
-"""Training losses: next-token cross-entropy, the router load-balancing auxiliary, and the indexer's imitation of attention."""
+"""Training losses: next-token cross-entropy, the same for drafted tokens, the router load-balancing auxiliary, and the indexer's imitation of attention."""
 
+from collections.abc import Sequence
+
+import torch
 import torch.nn.functional as F
 from torch import Tensor
 
@@ -15,6 +18,18 @@ def next_token_loss(logits: Tensor, labels: Tensor) -> Tensor:
         labels: (batch, sequence), `IGNORED_LABEL` where the token is not a target.
     """
     return F.cross_entropy(logits[:, :-1].flatten(0, 1).float(), labels[:, 1:].flatten(), ignore_index=IGNORED_LABEL)
+
+
+def draft_loss(draft_logits: Sequence[Tensor], labels: Tensor) -> Tensor:
+    """`next_token_loss` for the multi-token prediction head, averaged over its draft steps. Zero when nothing was drafted.
+
+    Args:
+        draft_logits: Per step, (batch, sequence, vocab_size): step k's prediction at a position is for the token k + 1 places on.
+        labels: (batch, sequence), as for `next_token_loss`.
+    """
+    # Step k's last k positions drafted with no token left to read. Without them, a prediction and its target line up as in `next_token_loss`.
+    step_losses = [next_token_loss(logits[:, :-step], labels[:, step:]) for step, logits in enumerate(draft_logits, start=1)]
+    return sum(step_losses, start=labels.new_zeros((), dtype=torch.float)) / max(len(step_losses), 1)
 
 
 def load_balancing_loss(router_logits: Tensor, experts_per_token: int) -> Tensor:

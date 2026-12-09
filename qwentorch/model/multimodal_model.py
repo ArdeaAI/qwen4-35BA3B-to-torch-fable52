@@ -56,7 +56,9 @@ class MultimodalModel(nn.Module):
             layers=self.language_model.initial_state(batch_size), next_position=torch.zeros(batch_size, dtype=torch.long, device=self.language_model.embed_tokens.weight.device)
         )
 
-    def forward(self, token_ids: Tensor, images: Sequence[Tensor] = (), cache: DecodingCacheType | None = None) -> tuple[Tensor, Tensor, list[IndexerTraceType]]:
+    def forward(
+        self, token_ids: Tensor, images: Sequence[Tensor] = (), cache: DecodingCacheType | None = None
+    ) -> tuple[Tensor, Tensor, list[IndexerTraceType], Tensor, Tensor, Tensor]:
         """Encodes the images, then runs the decoder stack over text and images together.
 
         Args:
@@ -65,7 +67,8 @@ class MultimodalModel(nn.Module):
             cache: Given, `token_ids` are only the tokens that follow those it has seen, and it is updated in place.
 
         Returns:
-            See `TextModel.forward`.
+            See `TextModel.forward`. Then what the decoder stack read: the embeddings (batch, sequence, hidden_size),
+            image features in place, and their positions (3, batch, sequence).
 
         Raises:
             ValueError: The image tokens do not match the images.
@@ -81,8 +84,9 @@ class MultimodalModel(nn.Module):
             embeddings = embeddings.masked_scatter(is_image_token[..., None], torch.cat([grid.flatten(0, 1) for grid in image_tokens]))
         token_grids = [(grid.shape[0], grid.shape[1]) for grid in image_tokens]
         if cache is None:
-            return self.language_model(embeddings, mixed_sequence_positions(is_image_token, token_grids), token_ids)
-        # Placed as if one more text token followed: its position is where the next call resumes.
-        position_ids = mixed_sequence_positions(F.pad(is_image_token, (0, 1)), token_grids) + cache.next_position[:, None]
-        cache.next_position = position_ids[0, :, -1]
-        return self.language_model(embeddings, position_ids[..., :-1], token_ids, cache.layers)
+            position_ids = mixed_sequence_positions(is_image_token, token_grids)
+        else:
+            # Placed as if one more text token followed: its position is where the next call resumes.
+            position_ids = mixed_sequence_positions(F.pad(is_image_token, (0, 1)), token_grids) + cache.next_position[:, None]
+            cache.next_position, position_ids = position_ids[0, :, -1], position_ids[..., :-1]
+        return *self.language_model(embeddings, position_ids, token_ids, cache.layers if cache else None), embeddings, position_ids

@@ -33,6 +33,7 @@ Imports only point down: `app > api > {training, inference, data} > model > type
 uv run train                                  # pre-train configs/tiny.json on TinyStories and captioned shapes
 uv run train --slug my-run --step-count 500   # every training setting is a flag, see --help
 uv run train --stage posttrain                # post-train the latest pre-trained run on conversations
+uv run train --draft-step-count 0             # next-token loss alone: the multi-token prediction head is left untrained
 uv run prompt "Once upon a time"              # prompt the latest run's latest snapshot
 uv run prompt "a" --image shape.png --run 20261209_015742-pretrain --temperature 0   # an image first, a named run, sampling flags
 uv run app                                    # all of it from a TUI: train, prompt, browse runs
@@ -60,6 +61,16 @@ A run is named `YYYYMMDD_HHMMSS-slug` and writes two directories:
 |---|---|
 | `models/<run>/` | `config.json`, weight snapshots `step-*.pt` |
 | `results/<run>/` | `steps.jsonl` (one line per step), `training_config.json`, `training.png` |
+
+Training holds the model to more than the next token. At every position the multi-token prediction head (`mtp.*` in the checkpoint) drafts the `--draft-step-count` tokens after it, and their loss joins the objective at `--draft-loss-weight`:
+
+| `--draft-step-count` | Trains | Speed on text |
+|---|---|---|
+| 0 | body | 1 |
+| 1 | body and head, one token past the next | about 0.7 |
+| 2 (default) | body and head, two tokens past the next | about 0.5 |
+
+Each drafted token is another pass over the vocabulary. Prompting does not use the head.
 
 `uv run app` is driven by keys alone:
 

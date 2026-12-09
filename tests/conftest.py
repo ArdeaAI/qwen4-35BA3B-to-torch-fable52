@@ -110,9 +110,13 @@ def reference_model() -> Qwen4MoeForConditionalGeneration:
 
 @pytest.fixture(scope="session")
 def ported_model(config: Qwen4ConfigType, reference_model: Qwen4MoeForConditionalGeneration) -> ConditionalGenerationModel:
-    """Our model carrying the reference model's weights. The load is strict, so it also proves the names and shapes match."""
+    """Our model carrying the reference model's weights, which also proves their names and shapes match.
+
+    The reference has no multi-token prediction head: ours keeps the weights it was built with.
+    """
     model = ConditionalGenerationModel(config).eval()
-    model.load_state_dict(reference_model.state_dict())
+    missing, unexpected = model.load_state_dict(reference_model.state_dict(), strict=False)
+    assert not unexpected and all(name.startswith("mtp.") for name in missing)
     return model
 
 

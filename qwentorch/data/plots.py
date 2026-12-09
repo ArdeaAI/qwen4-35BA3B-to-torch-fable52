@@ -44,13 +44,18 @@ def render_training_figure(steps: Sequence[TrainingStepType], path: Path) -> Pat
         `path`.
     """
     figure = Figure(figsize=(14, 8), layout="constrained", facecolor="white")
-    panels = figure.subplot_mosaic([["loss"] * 4, ["indexer", "balancing", "rate", "speed"]], height_ratios=(3, 2))
+    # A run that drafts nothing has no draft loss to show.
+    has_drafts = any(step.draft_loss is not None for step in steps)
+    small_panels = (["drafts"] if has_drafts else []) + ["indexer", "balancing", "rate", "speed"]
+    grid = figure.add_gridspec(2, len(small_panels), height_ratios=(3, 2))
+    panels = {"loss": figure.add_subplot(grid[0, :])} | {name: figure.add_subplot(grid[1, column]) for column, name in enumerate(small_panels)}
     batch_kinds = (("text", _TEXT_BATCHES, [step for step in steps if not step.image_count]), ("images", _CAPTION_BATCHES, [step for step in steps if step.image_count]))
 
-    def draw(panel: Axes, measure: Callable[[TrainingStepType], float]) -> None:
+    def draw(panel: Axes, measure: Callable[[TrainingStepType], float | None]) -> None:
         for kind, color, kind_steps in batch_kinds:
-            if kind_steps:
-                step_numbers, values = [step.step for step in kind_steps], [measure(step) for step in kind_steps]
+            measured = [(step.step, value) for step in kind_steps if (value := measure(step)) is not None]
+            if measured:
+                step_numbers, values = zip(*measured)
                 smoothed = _smoothed(step_numbers, values)
                 panel.plot(step_numbers, values, color=color, linewidth=0.6, alpha=0.3)
                 panel.plot(step_numbers, smoothed, color=color, linewidth=1.5, label=f"{kind}: {smoothed[-1]:.2f}")
@@ -68,14 +73,17 @@ def render_training_figure(steps: Sequence[TrainingStepType], path: Path) -> Pat
         panels["loss"].annotate(" attention turns sparse", (dense_step_count + 0.5, 0.97), xycoords=("data", "axes fraction"), va="top", color=_MUTED_INK, fontsize=9)
     panels["loss"].legend(frameon=False, labelcolor=_INK, title="Final value", title_fontsize=9, alignment="left")
 
+    if has_drafts:
+        draw(panels["drafts"], lambda step: step.draft_loss)
     draw(panels["indexer"], lambda step: step.indexer_loss)
     draw(panels["balancing"], lambda step: step.load_balancing_loss)
     panels["rate"].plot([step.step for step in steps], [step.learning_rate for step in steps], color=_MUTED_INK, linewidth=1.5)
     draw(panels["speed"], lambda step: step.tokens_per_second)
 
-    titles = {"loss": "Next-token loss", "indexer": "Indexer imitation loss", "balancing": "Router load-balancing loss", "rate": "Learning rate", "speed": "Tokens per second"}
-    for name, title in titles.items():
-        _style(panels[name], title)
-        panels[name].set_xlabel("step", color=_MUTED_INK, fontsize=9)
+    titles = {"loss": "Next-token loss", "drafts": "Draft loss", "indexer": "Indexer imitation loss", "balancing": "Router load-balancing loss"}
+    titles |= {"rate": "Learning rate", "speed": "Tokens per second"}
+    for name, panel in panels.items():
+        _style(panel, titles[name])
+        panel.set_xlabel("step", color=_MUTED_INK, fontsize=9)
     figure.savefig(path, dpi=100)
     return path

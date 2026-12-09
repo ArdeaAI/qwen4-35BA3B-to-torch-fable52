@@ -46,8 +46,16 @@ def load_steps(results_directory: Path) -> list[TrainingStepType]:
 
 
 def load_snapshot(model: nn.Module, path: Path) -> None:
-    """Loads a snapshot into a model built from the same config. The weights arrive on the CPU, whichever device saved them."""
-    model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
+    """Loads a snapshot into a model built from the same config. The weights arrive on the CPU, whichever device saved them.
+
+    Raises:
+        ValueError: The snapshot's tensors are not the model's, as when it was saved before the code gave the model a new part.
+    """
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    shapes, saved_shapes = ({name: tensor.shape for name, tensor in tensors.items()} for tensors in (model.state_dict(), saved))
+    if differing := sorted(name for name in shapes.keys() | saved_shapes.keys() if shapes.get(name) != saved_shapes.get(name)):
+        raise ValueError(f"{path} does not fit the model. Tensors that differ: {len(differing)}, the first {differing[0]}")
+    model.load_state_dict(saved)
 
 
 class RunStore:

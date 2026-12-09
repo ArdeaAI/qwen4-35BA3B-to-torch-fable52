@@ -16,6 +16,8 @@ from qwentorch.types.training_config import TrainingConfigType
         {"learning_rate": 0.0},
         {"weight_decay": -0.1},
         {"dense_attention_step_count": -1},
+        {"draft_step_count": -1},
+        {"draft_loss_weight": -0.1},
     ],
 )
 def test_invalid_training_config_is_rejected(fields: dict[str, Any]) -> None:

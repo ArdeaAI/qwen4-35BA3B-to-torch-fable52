@@ -29,7 +29,7 @@ class TextModel(nn.Module):
 
     def forward(
         self, embeddings: Tensor, position_ids: Tensor, token_ids: Tensor, layer_states: list[LayerStateType] | None = None
-    ) -> tuple[Tensor, Tensor, list[IndexerTraceType]]:
+    ) -> tuple[Tensor, Tensor, list[IndexerTraceType], Tensor]:
         """Runs the decoder stack.
 
         Args:
@@ -40,7 +40,8 @@ class TextModel(nn.Module):
 
         Returns:
             Hidden states (batch, sequence, hidden_size), every layer's router logits (layers, batch * sequence, num_experts),
-            and the indexer trace of each sparse-attention layer.
+            the indexer trace of each sparse-attention layer, and the residual streams (batch, sequence, hc_count * hidden_size)
+            the hidden states were mixed from.
         """
         cos, sin = self.rotary_emb(position_ids)
         # Every residual stream starts as a copy of the embedding.
@@ -51,4 +52,4 @@ class TextModel(nn.Module):
             router_logits.append(layer_router_logits)
             if indexer_trace is not None:
                 indexer_traces.append(indexer_trace)
-        return self.hyper_connection_mixer(streams), torch.stack(router_logits), indexer_traces
+        return self.hyper_connection_mixer(streams), torch.stack(router_logits), indexer_traces, streams

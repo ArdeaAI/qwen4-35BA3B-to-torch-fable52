@@ -36,28 +36,42 @@ class DecoderLayer(nn.Module):
             attention=self.self_attn.initial_state(batch_size) if self.layer_type != "linear_attention" else None,
         )
 
-    def forward(self, streams: Tensor, cos: Tensor, sin: Tensor, token_ids: Tensor, state: LayerStateType | None = None) -> tuple[Tensor, Tensor, IndexerTraceType | None]:
+    def forward(
+        self,
+        streams: Tensor,
+        cos: Tensor,
+        sin: Tensor,
+        token_ids: Tensor | None = None,
+        state: LayerStateType | None = None,
+        reused_indexer_trace: IndexerTraceType | None = None,
+    ) -> tuple[Tensor, Tensor, IndexerTraceType | None]:
         """Runs the layer.
 
         Args:
             streams: (batch, sequence, hc_count * hidden_size): the tokens that follow those `state` has seen.
             cos: (batch, sequence, rotary_dim) from `RotaryEmbedding`.
             sin: Same shape as `cos`.
-            token_ids: (batch, sequence), for the n-gram embedding.
+            token_ids: (batch, sequence), for the n-gram embedding of a layer that has one.
             state: Updated in place. Omitted, the tokens start a sequence.
+            reused_indexer_trace: For a sparse-attention layer, see `SparseAttention.forward`.
 
         Returns:
             The updated streams, the router logits (batch * sequence, num_experts), and a sparse-attention layer's indexer trace.
+
+        Raises:
+            ValueError: The layer has an n-gram embedding and no `token_ids` to hash.
         """
         state = state or LayerStateType()
         if self.ple is not None:
+            if token_ids is None:
+                raise ValueError("a layer with an n-gram embedding needs token_ids")
             streams = streams + self.ple(streams, token_ids, state.ngram_embedding)
 
         block_input, injection_gates = self.attn_hyper_connection(streams)
         if self.layer_type == "linear_attention":
             mixed, indexer_trace = self.linear_attn(block_input, state.delta_net), None
         else:
-            mixed, indexer_trace = self.self_attn(block_input, cos, sin, state.attention)
+            mixed, indexer_trace = self.self_attn(block_input, cos, sin, state.attention, reused_indexer_trace)
         streams = inject(streams, mixed, injection_gates)
 
         block_input, injection_gates = self.mlp_hyper_connection(streams)

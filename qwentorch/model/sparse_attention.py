@@ -125,7 +125,9 @@ class SparseAttention(nn.Module):
         no_tokens = self.k_proj.weight.new_zeros(batch_size, 0, self.heads // self.queries_per_key, self.head_dim)
         return SparseAttentionStateType(keys=no_tokens, values=no_tokens, indexer=self.indexer.initial_state(batch_size))
 
-    def forward(self, states: Tensor, cos: Tensor, sin: Tensor, state: SparseAttentionStateType | None = None) -> tuple[Tensor, IndexerTraceType]:
+    def forward(
+        self, states: Tensor, cos: Tensor, sin: Tensor, state: SparseAttentionStateType | None = None, reused_trace: IndexerTraceType | None = None
+    ) -> tuple[Tensor, IndexerTraceType]:
         """Mixes each token with the past tokens selected for it.
 
         Args:
@@ -133,6 +135,7 @@ class SparseAttention(nn.Module):
             cos: (batch, sequence, rotary_dim) from `RotaryEmbedding`.
             sin: Same shape as `cos`.
             state: Updated in place. Omitted, the tokens start a sequence.
+            reused_trace: An earlier pass's trace over the same positions. Given, each query attends where that pass's indexer pointed, and the indexer does not run.
 
         Returns:
             (batch, sequence, hidden_size), and what the indexer needs to learn from this pass.
@@ -147,7 +150,7 @@ class SparseAttention(nn.Module):
         state.keys = key = torch.cat((state.keys, apply_rotary_embedding(self.k_norm(key), cos, sin, heads_axis=2)), dim=1)
         state.values = value = torch.cat((state.values, value), dim=1)
 
-        is_visible, block_scores = self.indexer(states, cos, sin, state.indexer)
+        is_visible, block_scores = self.indexer(states, cos, sin, state.indexer) if reused_trace is None else (reused_trace.is_visible, reused_trace.block_scores)
         # (batch, heads, query, key): several query heads read each key/value head.
         scores = torch.einsum("bqhd,bkhd->bhqk", query, key.repeat_interleave(self.queries_per_key, dim=2)) / math.sqrt(self.head_dim)
         weights = scores.masked_fill(~is_visible.unsqueeze(1), -torch.inf).softmax(-1)
@@ -157,4 +160,4 @@ class SparseAttention(nn.Module):
         # A block counts by its most attended token, heads added up: one token worth reading makes its block worth selecting.
         block_count, block_size = block_scores.shape[-1], self.indexer.block_size
         block_attention = weights.detach().sum(1)[..., : block_count * block_size].unflatten(-1, (block_count, block_size)).amax(-1)
-        return output, IndexerTraceType(block_scores=block_scores, block_attention=block_attention)
+        return output, IndexerTraceType(is_visible=is_visible, block_scores=block_scores, block_attention=block_attention)

@@ -2,8 +2,10 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+import torch
+from torch import nn
 
-from qwentorch.data.run_store import RunStore, load_training_config, stored_runs
+from qwentorch.data.run_store import RunStore, load_snapshot, load_training_config, stored_runs
 from qwentorch.types.run import RunIdentityType, StoredRunType, TrainingStepType
 from qwentorch.types.training_config import TrainingConfigType
 
@@ -22,7 +24,7 @@ def test_invalid_slug_is_rejected(slug: str) -> None:
 
 def test_store_names_its_directories_after_the_run_and_reads_back_its_steps(tmp_path: Path) -> None:
     measured = {"next_token_loss": 5.0, "load_balancing_loss": 8.1, "indexer_loss": 0.3, "learning_rate": 1e-3, "tokens_per_second": 5000.0, "image_count": 0}
-    steps = [TrainingStepType(step=1, attention_is_dense=True, **measured), TrainingStepType(step=2, attention_is_dense=False, validation_loss=4.5, **measured)]
+    steps = [TrainingStepType(step=1, attention_is_dense=True, **measured), TrainingStepType(step=2, attention_is_dense=False, validation_loss=4.5, draft_loss=6.2, **measured)]
 
     store = RunStore(RUN, tmp_path / "models", tmp_path / "results")
     for step in steps:
@@ -65,3 +67,16 @@ def test_training_config_reads_back_as_saved(tmp_path: Path) -> None:
     store.save_configs("{}", config)
 
     assert load_training_config(store.results_directory) == config
+
+
+def test_a_snapshot_loads_into_the_model_it_was_saved_from_and_no_other(tmp_path: Path) -> None:
+    store = RunStore(RUN, tmp_path / "models", tmp_path / "results")
+    saved, same_model, grown_model = nn.Linear(2, 3), nn.Linear(2, 3), nn.Sequential(nn.Linear(2, 3), nn.Linear(3, 1))
+    path = store.save_snapshot(saved, step=1)
+
+    load_snapshot(same_model, path)
+
+    assert torch.equal(same_model.weight, saved.weight)
+    # Such as a snapshot saved before the model was given a part.
+    with pytest.raises(ValueError, match=r"step-0000001.pt does not fit the model. Tensors that differ: 6, the first 0.bias"):
+        load_snapshot(grown_model, path)

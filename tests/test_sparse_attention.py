@@ -30,7 +30,7 @@ def test_matches_reference(text_config: Qwen4TextConfigType, oracle_text_config:
     their_output, their_weights = theirs(states, (cos, sin), token_counts)
     our_output, trace = ours(states, cos, sin)
 
-    assert torch.equal(ours.indexer(states, cos, sin)[0], their_selection)
+    assert torch.equal(trace.is_visible, their_selection)
     assert_close(our_output, their_output)
     # The trace: a block's attention is its most attended token's, heads added up, and only the blocks a query selected keep a score.
     block_size, block_count = text_config.indexer_compress_ratio, sequence_length // text_config.indexer_compress_ratio
@@ -74,3 +74,18 @@ def test_fed_in_pieces_equals_fed_whole(text_config: Qwen4TextConfigType, cuts: 
     _, last_trace = pieces[-1]
     assert_close(last_trace.block_scores, whole_trace.block_scores[:, -cuts[-1] :])
     assert_close(last_trace.block_attention, whole_trace.block_attention[:, -cuts[-1] :])
+
+
+def test_a_reused_trace_stands_in_for_the_indexer(text_config: Qwen4TextConfigType, monkeypatch: pytest.MonkeyPatch) -> None:
+    attention = SparseAttention(text_config)
+    states, cos, sin = random_inputs(text_config, 150)
+    other_states = torch.randn_like(states)
+    _, trace = attention(states, cos, sin)
+
+    own_output, own_trace = attention(other_states, cos, sin)
+    reused_output, reused_trace = attention(other_states, cos, sin, reused_trace=trace)
+
+    assert not torch.equal(own_trace.is_visible, trace.is_visible) and not torch.allclose(reused_output, own_output)
+    assert torch.equal(reused_trace.is_visible, trace.is_visible) and torch.equal(reused_trace.block_scores, trace.block_scores)
+    monkeypatch.setattr(attention.indexer, "forward", lambda *_: (trace.is_visible, trace.block_scores))
+    assert_close(reused_output, attention(other_states, cos, sin)[0])

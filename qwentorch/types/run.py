@@ -58,3 +58,4 @@ class TrainingStepType:
     image_count: int  # images in the step's batch: 0 for a text batch
     attention_is_dense: bool  # whether sparse attention's budget was lifted
     validation_loss: float | None = None  # next-token loss on held-out text, on the steps that measure it
+    draft_loss: float | None = None  # the multi-token prediction head's loss, on a run that drafts

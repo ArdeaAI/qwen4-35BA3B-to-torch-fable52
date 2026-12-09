@@ -39,6 +39,29 @@ def test_loss_falls_and_attention_turns_sparse(micro_config: Qwen4ConfigType) ->
     assert [steps[index].learning_rate for index in (0, 1, -1)] == pytest.approx([0.005, 0.01, 0.001])
 
 
+def test_drafting_trains_the_head_and_its_loss_falls(micro_config: Qwen4ConfigType) -> None:
+    model, batch = ConditionalGenerationModel(micro_config), one_batch(micro_config)
+    head_as_built = [parameter.clone() for parameter in model.mtp.parameters()]
+    config = TrainingConfigType(step_count=12, warmup_step_count=2, learning_rate=1e-2, draft_step_count=2)
+
+    steps = train(model, micro_config.text_config, repeat(batch), [batch], config, torch.device("cpu"))
+    draft_losses = [draft_loss for step in steps if (draft_loss := step.draft_loss) is not None]
+
+    assert len(draft_losses) == 12 and draft_losses[-1] < 0.9 * draft_losses[0]
+    assert not any(torch.equal(as_built, trained) for as_built, trained in zip(head_as_built, model.mtp.parameters()))
+
+
+def test_without_drafting_the_head_stays_as_built(micro_config: Qwen4ConfigType) -> None:
+    model, batch = ConditionalGenerationModel(micro_config), one_batch(micro_config)
+    head_as_built = [parameter.clone() for parameter in model.mtp.parameters()]
+    config = TrainingConfigType(step_count=3, warmup_step_count=1, learning_rate=1e-2, draft_step_count=0)
+
+    steps = list(train(model, micro_config.text_config, repeat(batch), [batch], config, torch.device("cpu")))
+
+    assert [step.draft_loss for step in steps] == [None] * 3
+    assert all(torch.equal(as_built, trained) for as_built, trained in zip(head_as_built, model.mtp.parameters()))
+
+
 def test_gradient_clipping_bounds_each_update(micro_config: Qwen4ConfigType) -> None:
     model, batch = ConditionalGenerationModel(micro_config), one_batch(micro_config)
     # Adam rescales any gradient it can tell from zero. Clipped far below its epsilon, the gradient no longer moves the weights.
