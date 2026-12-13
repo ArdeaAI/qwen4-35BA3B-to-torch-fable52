@@ -8,14 +8,22 @@ This is an educational port of the model's topology, not its weights. The full-s
 
 ## Contents
 
-- [What is ported](#what-is-ported)
-- [Quick start](#quick-start)
-- [Usage](#usage)
-- [How it is checked](#how-it-is-checked)
-- [Project layout](#project-layout)
-- [Development](#development)
-- [Limitations](#limitations)
-- [License](#license)
+- [qwen4-35BA3B-to-torch](#qwen4-35ba3b-to-torch)
+  - [Contents](#contents)
+  - [What is ported](#what-is-ported)
+  - [Quick start](#quick-start)
+  - [Usage](#usage)
+    - [Train](#train)
+    - [Prompt](#prompt)
+    - [TUI](#tui)
+  - [How it is checked](#how-it-is-checked)
+  - [Project layout](#project-layout)
+  - [Development](#development)
+  - [Limitations](#limitations)
+  - [Original README.md and prompts used for each model/harness](#original-readmemd-and-prompts-used-for-each-modelharness)
+    - [Original Prompt](#original-prompt)
+    - [Follow-up after phases](#follow-up-after-phases)
+  - [License](#license)
 
 ## What is ported
 
@@ -223,7 +231,7 @@ Take a look at the ./README.md and come up with a starting plan. You should do t
 ### Follow-up after phases
 
 ```
-Overwrite the README.md with a proper one that follows typical OSS GitHub repo standards with a good, but concise usage guide inline. I did this same repo across several models/agents to compare the choices and code style of each. This one was Neon in the Antigravity-cli.
+Overwrite the README.md with a proper one that follows typical OSS GitHub repo standards with a good, but concise usage guide inline. I did this same repo across several models/agents to compare the choices and code style of each. This one was Fable 5.2 in the claude-code cli.
 ```
 
 
