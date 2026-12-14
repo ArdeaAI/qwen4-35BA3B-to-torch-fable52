@@ -52,7 +52,7 @@ class ConditionalGenerationModel(nn.Module):
             Logits (batch, sequence, vocab_size), every layer's router logits (layers, batch * sequence, num_experts),
             and the indexer trace of each sparse-attention layer.
         """
-        hidden_states, router_logits, indexer_traces, *_ = self.model(token_ids, images, cache)
+        hidden_states, router_logits, indexer_traces, *_ = self.model(token_ids, images, cache, self.lm_head.weight)
         return self.lm_head(hidden_states), router_logits, indexer_traces
 
     def forward_with_drafts(self, token_ids: Tensor, images: Sequence[Tensor], draft_step_count: int) -> tuple[Tensor, Tensor, list[IndexerTraceType], list[Tensor]]:
@@ -68,7 +68,20 @@ class ConditionalGenerationModel(nn.Module):
             Then per draft step, logits (batch, sequence, vocab_size): step k's at a position score the token k + 1 places on.
             Its last k positions had no token left to read, and score nothing.
         """
-        hidden_states, router_logits, indexer_traces, streams, embeddings, position_ids = self.model(token_ids, images)
+        logits, router_logits, indexer_traces, draft_logits, _ = self.forward_with_readout(token_ids, images, draft_step_count)
+        return logits, router_logits, indexer_traces, draft_logits
+
+    def forward_with_readout(
+        self, token_ids: Tensor, images: Sequence[Tensor], draft_step_count: int
+    ) -> tuple[Tensor, Tensor, list[IndexerTraceType], list[Tensor], Tensor | None]:
+        """`forward_with_drafts`, and what trains the readout of a model with surprise feedback.
+
+        Returns:
+            As `forward_with_drafts`. Then the readout's logits (batch, sequence - 1, vocab_size): at a position, its score for the token that follows.
+            None for a model without surprise feedback.
+        """
+        hidden_states, router_logits, indexer_traces, streams, readout_logits, embeddings, position_ids = self.model(token_ids, images, None, self.lm_head.weight)
         draft_hidden_states, draft_router_logits, draft_indexer_traces = self.mtp(streams, embeddings, position_ids, draft_step_count)
         draft_logits = [self.lm_head(step_hidden_states) for step_hidden_states in draft_hidden_states]
-        return self.lm_head(hidden_states), torch.stack((*router_logits, *draft_router_logits)), indexer_traces + draft_indexer_traces, draft_logits
+        logits = self.lm_head(hidden_states)
+        return logits, torch.stack((*router_logits, *draft_router_logits)), indexer_traces + draft_indexer_traces, draft_logits, readout_logits

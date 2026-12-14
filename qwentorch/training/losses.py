@@ -1,4 +1,4 @@
-"""Training losses: next-token cross-entropy, the same for drafted tokens, the router load-balancing auxiliary, and the indexer's imitation of attention."""
+"""Training losses: next-token cross-entropy (also for drafted tokens and the surprise readout), the router load-balancing auxiliary, and the indexer's imitation of attention."""
 
 from collections.abc import Sequence
 
@@ -30,6 +30,18 @@ def draft_loss(draft_logits: Sequence[Tensor], labels: Tensor) -> Tensor:
     # Step k's last k positions drafted with no token left to read. Without them, a prediction and its target line up as in `next_token_loss`.
     step_losses = [next_token_loss(logits[:, :-step], labels[:, step:]) for step, logits in enumerate(draft_logits, start=1)]
     return sum(step_losses, start=labels.new_zeros((), dtype=torch.float)) / max(len(step_losses), 1)
+
+
+def readout_loss(readout_logits: Tensor, labels: Tensor) -> Tensor:
+    """`next_token_loss` for the surprise feedback's readout, whose logits already stop one position short of the sequence.
+
+    The readout is cut off from the rest of the model, so this loss trains the readout alone.
+
+    Args:
+        readout_logits: (batch, sequence - 1, vocab_size): at a position, the score for the token that follows.
+        labels: (batch, sequence), as for `next_token_loss`.
+    """
+    return F.cross_entropy(readout_logits.flatten(0, 1).float(), labels[:, 1:].flatten(), ignore_index=IGNORED_LABEL)
 
 
 def load_balancing_loss(router_logits: Tensor, experts_per_token: int) -> Tensor:

@@ -59,3 +59,4 @@ class TrainingStepType:
     attention_is_dense: bool  # whether sparse attention's budget was lifted
     validation_loss: float | None = None  # next-token loss on held-out text, on the steps that measure it
     draft_loss: float | None = None  # the multi-token prediction head's loss, on a run that drafts
+    readout_loss: float | None = None  # the surprise readout's next-token loss, on a model with surprise feedback

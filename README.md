@@ -16,6 +16,7 @@ This is an educational port of the model's topology, not its weights. The full-s
     - [Train](#train)
     - [Prompt](#prompt)
     - [TUI](#tui)
+    - [Experiment](#experiment)
   - [How it is checked](#how-it-is-checked)
   - [Project layout](#project-layout)
   - [Development](#development)
@@ -151,6 +152,15 @@ Train, prompt and browse past runs with their loss curves, by keys alone:
 | `q` | quit |
 
 `ctrl-c` interrupts it as it does any program, and the mouse stays the terminal's.
+
+### Experiment
+
+```
+uv run experiment                    # surprise feedback against the unchanged model and a control
+uv run experiment --stacks linear    # every setting is a flag
+```
+
+A research experiment on top of the port, not part of the official model: an opt-in `surprise_feedback` config key feeds a mid-depth readout's prediction error to the layers above. Without the key the model is unchanged. [RESEARCH.md](RESEARCH.md) has the hypothesis, the prior work, the controls and how to read `results/<run>/summary.md`.
 
 ## How it is checked
 

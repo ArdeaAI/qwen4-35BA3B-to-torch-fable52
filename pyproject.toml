@@ -26,6 +26,7 @@ dependencies = [
 app = "qwentorch.app.tui:main"
 train = "qwentorch.app.train:main"
 prompt = "qwentorch.app.prompt:main"
+experiment = "qwentorch.app.experiment:main"
 # uv run poe lint
 # uv run poe format
 # uv run poe types

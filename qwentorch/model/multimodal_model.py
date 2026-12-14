@@ -57,14 +57,15 @@ class MultimodalModel(nn.Module):
         )
 
     def forward(
-        self, token_ids: Tensor, images: Sequence[Tensor] = (), cache: DecodingCacheType | None = None
-    ) -> tuple[Tensor, Tensor, list[IndexerTraceType], Tensor, Tensor, Tensor]:
+        self, token_ids: Tensor, images: Sequence[Tensor] = (), cache: DecodingCacheType | None = None, output_embedding: Tensor | None = None
+    ) -> tuple[Tensor, Tensor, list[IndexerTraceType], Tensor, Tensor | None, Tensor, Tensor]:
         """Encodes the images, then runs the decoder stack over text and images together.
 
         Args:
             token_ids: (batch, sequence). Each image is held open by one image token per token of its grid, see `VisionEncoder.forward`.
             images: (channels, height, width) each, in the order their tokens appear, batch row by batch row.
             cache: Given, `token_ids` are only the tokens that follow those it has seen, and it is updated in place.
+            output_embedding: (vocab_size, hidden_size): the output head's weight, see `TextModel.forward`.
 
         Returns:
             See `TextModel.forward`. Then what the decoder stack read: the embeddings (batch, sequence, hidden_size),
@@ -89,4 +90,4 @@ class MultimodalModel(nn.Module):
             # Placed as if one more text token followed: its position is where the next call resumes.
             position_ids = mixed_sequence_positions(F.pad(is_image_token, (0, 1)), token_grids) + cache.next_position[:, None]
             cache.next_position, position_ids = position_ids[0, :, -1], position_ids[..., :-1]
-        return *self.language_model(embeddings, position_ids, token_ids, cache.layers if cache else None), embeddings, position_ids
+        return *self.language_model(embeddings, position_ids, token_ids, cache.layers if cache else None, output_embedding), embeddings, position_ids

@@ -38,12 +38,18 @@ class SparseAttentionStateType:
 
 
 @dataclass
+class SurpriseFeedbackStateType:
+    previous_readout: Tensor  # (batch, 0 or 1, hidden_size): the last token's prediction, waiting for the token that proves it right or wrong
+
+
+@dataclass
 class LayerStateType:
     """One decoder layer's states. A layer has one kind of sequence mixer, and few have an n-gram embedding: the rest stay None."""
 
     ngram_embedding: PerLayerEmbeddingStateType | None = None
     delta_net: GatedDeltaNetStateType | None = None
     attention: SparseAttentionStateType | None = None
+    surprise_feedback: SurpriseFeedbackStateType | None = None  # only at the layer whose input takes the feedback
 
 
 @dataclass

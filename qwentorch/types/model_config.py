@@ -12,6 +12,8 @@ if TYPE_CHECKING:
     from _typeshed import DataclassInstance
 
 type SequenceMixerType = Literal["linear_attention", "full_attention"]
+# error: how wrong the readout was about the token that arrived. label: that token alone, the control that carries no prediction.
+type SurpriseSignalType = Literal["error", "label"]
 
 # Official keys that do not shape the model, each with why it is safe to drop.
 _IGNORED_KEYS = frozenset(
@@ -80,6 +82,14 @@ class MultiTokenPredictionConfigType:
 
 
 @dataclass(frozen=True, kw_only=True)
+class SurpriseFeedbackConfigType:
+    """This repo's research addition, see `SurpriseFeedback`. The official model has none."""
+
+    layer_id: int  # one-indexed, like `ple_layer_ids`: the readout predicts from the streams entering this layer, and the feedback is added to them
+    signal: SurpriseSignalType
+
+
+@dataclass(frozen=True, kw_only=True)
 class Qwen4TextConfigType:
     vocab_size: int
     hidden_size: int
@@ -144,6 +154,9 @@ class Qwen4TextConfigType:
     mtp_num_hidden_layers: int
     mtp_use_dedicated_embeddings: bool
 
+    # Surprise feedback: absent from the official config, and off unless a config asks for it.
+    surprise_feedback: SurpriseFeedbackConfigType | None = None
+
     def __post_init__(self) -> None:
         rotary_dim = int(self.head_dim * self.rope_parameters.partial_rotary_factor)
         ngram_heads = (self.ngram_size - 1) * self.heads_per_ngram
@@ -169,11 +182,16 @@ class Qwen4TextConfigType:
         _require(len(self.mtp.layer_types) == self.mtp.num_hidden_layers == self.mtp_num_hidden_layers, "mtp.layer_types needs one entry per multi-token prediction layer")
         _require(not self.mtp_use_dedicated_embeddings, "the multi-token prediction head reads the body's token embeddings")
         _require(self.mtp.mtp_use_hidden_state_from_layer is None, "the multi-token prediction head continues from the body's last layer")
+        if self.surprise_feedback is not None:
+            _require(self.surprise_feedback.signal in {"error", "label"}, f"unsupported surprise signal {self.surprise_feedback.signal!r}")
+            # Layer 1 has no layer below it to make a prediction.
+            _require(2 <= self.surprise_feedback.layer_id <= self.num_hidden_layers, "surprise_feedback.layer_id must be a one-indexed layer after the first")
 
     def for_multi_token_prediction(self) -> Self:
-        """The config of the multi-token prediction head's own layers, which carry no n-gram embedding."""
+        """The config of the multi-token prediction head's own layers, which carry no n-gram embedding and no surprise feedback."""
         rope_parameters = replace(self.rope_parameters, rope_theta=self.mtp.rope_theta)
-        return replace(self, num_hidden_layers=self.mtp.num_hidden_layers, layer_types=self.mtp.layer_types, ple_layer_ids=(), rope_parameters=rope_parameters)
+        head_layers = replace(self, num_hidden_layers=self.mtp.num_hidden_layers, layer_types=self.mtp.layer_types, ple_layer_ids=(), surprise_feedback=None)
+        return replace(head_layers, rope_parameters=rope_parameters)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -217,6 +235,7 @@ class Qwen4ConfigType:
         """
         raw = json.loads(text)
         raw_text, raw_rotary, raw_mtp = raw["text_config"], raw["text_config"]["rope_parameters"], raw["text_config"]["mtp"]
+        raw_surprise = raw_text.get("surprise_feedback")
         text_config = _build(
             Qwen4TextConfigType,
             raw_text,
@@ -225,6 +244,7 @@ class Qwen4ConfigType:
             ple_layer_ids=tuple(raw_text["ple_layer_ids"]),
             rope_parameters=_build(RotaryParametersType, raw_rotary, mrope_section=tuple(raw_rotary["mrope_section"])),
             mtp=_build(MultiTokenPredictionConfigType, raw_mtp, layer_types=tuple(raw_mtp["layer_types"])),
+            surprise_feedback=_build(SurpriseFeedbackConfigType, raw_surprise) if raw_surprise is not None else None,
         )
         vision_config = _build(Qwen4VisionConfigType, raw["vision_config"], _IGNORED_VISION_KEYS)
         return _build(cls, raw, _IGNORED_KEYS, text_config=text_config, vision_config=vision_config)
